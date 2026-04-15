@@ -1,31 +1,43 @@
-import { useState } from "react";
+import { useState, useCallback } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import {
-  useStartBot,
-  useStopBot,
-  usePingSearchEngines,
-  useGetBotStatus,
-  useGetBotHistory,
-  useGetBotStats,
-  getGetBotStatusQueryKey,
-  getGetBotHistoryQueryKey,
-  getGetBotStatsQueryKey,
+  useStartBot, useStopBot, usePingSearchEngines,
+  useGetBotStatus, useGetBotHistory, useGetBotStats,
+  getGetBotStatusQueryKey, getGetBotHistoryQueryKey, getGetBotStatsQueryKey,
 } from "@workspace/api-client-react";
 
 const queryClient = new QueryClient();
 
-const MODES = [
-  { value: "google", label: "Google Search", icon: "🔍", desc: "Referrer set to Google results" },
-  { value: "bing", label: "Bing Search", icon: "🅱️", desc: "Referrer set to Bing search results" },
-  { value: "social", label: "Social Media", icon: "📱", desc: "Referrer from Facebook, Instagram, Twitter etc." },
-  { value: "mixed", label: "Mixed (Best)", icon: "⚡", desc: "Rotates between Google, Bing, DuckDuckGo and social" },
-] as const;
-
-function tag(label: string, color: string) {
-  return `inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${color}`;
+// ── Helpers ───────────────────────────────────────────────────────────────────
+function cls(...args: (string | false | undefined | null)[]): string {
+  return args.filter(Boolean).join(" ");
 }
 
-// ── SEO Types ──────────────────────────────────────────────────────────────────
+function fmt(ms: number) {
+  if (ms < 1000) return `${ms}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`;
+}
+
+function fmtEta(remainingVisits: number, avgMs: number | null): string {
+  if (!avgMs || remainingVisits <= 0) return "—";
+  const ms = remainingVisits * avgMs;
+  if (ms < 60000) return `~${Math.ceil(ms / 1000)}s`;
+  return `~${Math.ceil(ms / 60000)}m`;
+}
+
+function useCopy() {
+  const [copied, setCopied] = useState<string | null>(null);
+  const copy = useCallback((text: string, id: string) => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(id);
+      setTimeout(() => setCopied(null), 2000);
+    });
+  }, []);
+  return { copied, copy };
+}
+
+// ── SEO Types ─────────────────────────────────────────────────────────────────
 interface SeoCheck {
   id: string;
   category: "critical" | "important" | "good";
@@ -46,7 +58,21 @@ interface SeoResult {
   summary: { passed: number; warnings: number; failed: number };
 }
 
-// ── SEO Analyzer Tab ──────────────────────────────────────────────────────────
+// Detect if recommendation contains code snippets to show in a code block
+function extractCode(rec: string): { text: string; code: string | null } {
+  const codePatterns = [/<[a-zA-Z][\s\S]*?>[\s\S]*?<\/[a-zA-Z]+>/, /<[a-zA-Z][^>]*\/?>/, /User-agent:[\s\S]+/, /\{[\s\S]+\}/];
+  for (const p of codePatterns) {
+    const m = rec.match(p);
+    if (m && m[0].length > 10) {
+      const code = m[0].trim();
+      const text = rec.replace(code, "").trim();
+      return { text: text || rec, code };
+    }
+  }
+  return { text: rec, code: null };
+}
+
+// ── SEO Analyzer ──────────────────────────────────────────────────────────────
 function SeoTab({ defaultUrl }: { defaultUrl: string }) {
   const [url, setUrl] = useState(defaultUrl);
   const [keywords, setKeywords] = useState("sphn online\nsphn test\nsphn exam\nsphn");
@@ -54,11 +80,10 @@ function SeoTab({ defaultUrl }: { defaultUrl: string }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "fail" | "warning" | "pass">("all");
+  const { copied, copy } = useCopy();
 
   const analyze = async () => {
-    setLoading(true);
-    setError(null);
-    setResult(null);
+    setLoading(true); setError(null); setResult(null);
     try {
       const kws = keywords.split("\n").map((k) => k.trim()).filter(Boolean);
       const res = await fetch("/api/seo/analyze", {
@@ -67,176 +92,189 @@ function SeoTab({ defaultUrl }: { defaultUrl: string }) {
         body: JSON.stringify({ url, keywords: kws }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as SeoResult;
-      setResult(data);
+      setResult(await res.json() as SeoResult);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Analysis failed");
-    } finally {
-      setLoading(false);
-    }
+    } finally { setLoading(false); }
   };
 
-  const gradeColor = (g: string) => {
-    if (g === "A") return "text-emerald-600 bg-emerald-50 border-emerald-200";
-    if (g === "B") return "text-blue-600 bg-blue-50 border-blue-200";
-    if (g === "C") return "text-yellow-600 bg-yellow-50 border-yellow-200";
-    if (g === "D") return "text-orange-600 bg-orange-50 border-orange-200";
-    return "text-red-600 bg-red-50 border-red-200";
-  };
+  const gradeColor = (g: string) => ({
+    A: "text-emerald-600 bg-emerald-50 border-emerald-300",
+    B: "text-blue-600 bg-blue-50 border-blue-300",
+    C: "text-yellow-600 bg-yellow-50 border-yellow-300",
+    D: "text-orange-600 bg-orange-50 border-orange-300",
+    F: "text-red-600 bg-red-50 border-red-300",
+  }[g] ?? "text-gray-600 bg-gray-50 border-gray-300");
 
   const statusIcon = (s: string) => s === "pass" ? "✓" : s === "warning" ? "⚠" : "✗";
-  const statusColor = (s: string) => s === "pass"
-    ? "text-emerald-700 bg-emerald-50 border-emerald-200"
-    : s === "warning"
-      ? "text-yellow-700 bg-yellow-50 border-yellow-200"
-      : "text-red-700 bg-red-50 border-red-200";
-  const impactDot = (i: string) => i === "high" ? "bg-red-400" : i === "medium" ? "bg-yellow-400" : "bg-gray-300";
+  const statusStyle = (s: string) =>
+    s === "pass" ? "text-emerald-700 bg-emerald-50 border-emerald-200"
+    : s === "warning" ? "text-yellow-700 bg-yellow-50 border-yellow-200"
+    : "text-red-700 bg-red-50 border-red-200";
 
-  const filtered = result?.checks.filter((c) => filter === "all" || c.status === filter) ?? [];
+  const impactBadge = (i: string) =>
+    i === "high" ? "bg-red-100 text-red-700" : i === "medium" ? "bg-yellow-100 text-yellow-700" : "bg-gray-100 text-gray-600";
+
+  const filtered = result?.checks
+    .filter((c) => filter === "all" || c.status === filter)
+    .sort((a, b) => {
+      const order = { fail: 0, warning: 1, pass: 2 };
+      const iOrder = { high: 0, medium: 1, low: 2 };
+      return (order[a.status] - order[b.status]) || (iOrder[a.impact] - iOrder[b.impact]);
+    }) ?? [];
 
   return (
     <div className="space-y-5">
-      {/* Info banner */}
-      <div className="bg-blue-50 border border-blue-200 rounded-xl px-5 py-3 flex items-start gap-3">
-        <span className="text-blue-600 text-lg mt-0.5">🎯</span>
+      <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-xl px-5 py-4 flex items-start gap-3">
+        <span className="text-2xl mt-0.5">🎯</span>
         <div>
-          <p className="text-sm font-semibold text-blue-800">Real SEO fixes that actually rank your site on Google</p>
-          <p className="text-xs text-blue-700 mt-0.5">
-            This scanner checks your page exactly like Googlebot does — title tags, keywords, headings, meta data, structured data, and more. Fix the red items first to move up in search results.
-          </p>
+          <p className="text-sm font-bold text-blue-900">Real SEO fixes that actually rank your site on Google</p>
+          <p className="text-xs text-blue-700 mt-0.5">This scanner checks your page exactly like Googlebot — title, keywords, headings, meta tags, structured data, and more. Fix the red items first to climb in search results.</p>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {/* Config */}
+        {/* Config panel */}
         <div className="bg-card rounded-xl border border-card-border shadow-sm p-5 space-y-4">
-          <h2 className="font-semibold text-foreground">Scan Your Site</h2>
+          <h2 className="font-bold text-foreground text-base">Scan Your Site</h2>
           <div className="space-y-1">
-            <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Website URL</label>
-            <input
-              type="url"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
+            <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">Website URL</label>
+            <input type="url" value={url} onChange={(e) => setUrl(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm font-mono focus:outline-none focus:ring-2 focus:ring-ring"
-              placeholder="https://sphn.online"
-            />
+              placeholder="https://sphn.online" />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Target Keywords (one per line)</label>
-            <textarea
-              value={keywords}
-              onChange={(e) => setKeywords(e.target.value)}
-              rows={4}
+            <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">Target Keywords</label>
+            <textarea value={keywords} onChange={(e) => setKeywords(e.target.value)} rows={4}
               className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm font-mono focus:outline-none focus:ring-2 focus:ring-ring resize-none"
-              placeholder="sphn online&#10;sphn test&#10;sphn exam"
-            />
-            <p className="text-[10px] text-muted-foreground">Enter the exact search terms you want to rank for</p>
+              placeholder="sphn online&#10;sphn test&#10;sphn exam" />
+            <p className="text-[10px] text-muted-foreground">One keyword/phrase per line</p>
           </div>
           <button onClick={analyze} disabled={loading}
-            className="w-full py-2.5 rounded-lg bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity">
+            className="w-full py-2.5 rounded-lg bg-primary text-primary-foreground text-sm font-bold hover:opacity-90 disabled:opacity-50 transition-opacity">
             {loading ? "🔍 Scanning…" : "🔍 Analyze SEO"}
           </button>
-
-          {error && (
-            <div className="text-xs text-destructive bg-red-50 border border-red-200 rounded-lg p-3">{error}</div>
-          )}
+          {error && <div className="text-xs text-destructive bg-red-50 border border-red-200 rounded-lg p-3">{error}</div>}
 
           {result && (
-            <div className="space-y-3 pt-1">
-              {/* Grade */}
-              <div className="flex items-center gap-3">
-                <div className={`w-16 h-16 rounded-xl border-2 flex items-center justify-center ${gradeColor(result.grade)}`}>
+            <div className="space-y-3 pt-1 border-t border-border">
+              <div className="flex items-center gap-4 pt-2">
+                <div className={cls("w-16 h-16 rounded-xl border-2 flex items-center justify-center flex-shrink-0", gradeColor(result.grade))}>
                   <span className="text-3xl font-black">{result.grade}</span>
                 </div>
                 <div>
-                  <p className="text-2xl font-black text-foreground">{result.score}<span className="text-sm text-muted-foreground">/100</span></p>
-                  <p className="text-xs text-muted-foreground">SEO Score</p>
+                  <p className="text-3xl font-black text-foreground leading-none">{result.score}<span className="text-sm font-normal text-muted-foreground">/100</span></p>
+                  <p className="text-xs text-muted-foreground mt-1">SEO Score</p>
+                  {result.score < 60 && <p className="text-[10px] text-red-600 font-medium mt-0.5">Needs urgent fixes</p>}
+                  {result.score >= 60 && result.score < 80 && <p className="text-[10px] text-yellow-600 font-medium mt-0.5">Room to improve</p>}
+                  {result.score >= 80 && <p className="text-[10px] text-emerald-600 font-medium mt-0.5">Looking good!</p>}
                 </div>
               </div>
-              {/* Summary */}
               <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="bg-emerald-50 rounded-lg p-2">
-                  <p className="text-lg font-bold text-emerald-700">{result.summary.passed}</p>
-                  <p className="text-[10px] text-emerald-600 font-medium">Passed</p>
+                <div className="bg-emerald-50 border border-emerald-100 rounded-lg p-2">
+                  <p className="text-xl font-black text-emerald-700">{result.summary.passed}</p>
+                  <p className="text-[10px] text-emerald-600 font-semibold">Passed</p>
                 </div>
-                <div className="bg-yellow-50 rounded-lg p-2">
-                  <p className="text-lg font-bold text-yellow-700">{result.summary.warnings}</p>
-                  <p className="text-[10px] text-yellow-600 font-medium">Warnings</p>
+                <div className="bg-yellow-50 border border-yellow-100 rounded-lg p-2">
+                  <p className="text-xl font-black text-yellow-700">{result.summary.warnings}</p>
+                  <p className="text-[10px] text-yellow-600 font-semibold">Warnings</p>
                 </div>
-                <div className="bg-red-50 rounded-lg p-2">
-                  <p className="text-lg font-bold text-red-700">{result.summary.failed}</p>
-                  <p className="text-[10px] text-red-600 font-medium">Failed</p>
+                <div className="bg-red-50 border border-red-100 rounded-lg p-2">
+                  <p className="text-xl font-black text-red-700">{result.summary.failed}</p>
+                  <p className="text-[10px] text-red-600 font-semibold">Failed</p>
                 </div>
               </div>
-              {/* Missing keywords */}
               {result.topKeywordsMissing.length > 0 && (
                 <div className="bg-red-50 border border-red-200 rounded-lg p-3">
-                  <p className="text-xs font-semibold text-red-800 mb-1">Keywords NOT on your page:</p>
-                  {result.topKeywordsMissing.map((k) => (
-                    <span key={k} className="inline-block bg-red-100 text-red-700 text-[10px] font-mono px-1.5 py-0.5 rounded mr-1 mb-1">"{k}"</span>
-                  ))}
+                  <p className="text-[10px] font-bold text-red-800 uppercase tracking-wide mb-1.5">Keywords missing from page:</p>
+                  <div className="flex flex-wrap gap-1">
+                    {result.topKeywordsMissing.map((k) => (
+                      <span key={k} className="bg-red-100 text-red-700 text-[10px] font-mono px-1.5 py-0.5 rounded">"{k}"</span>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
           )}
         </div>
 
-        {/* Checks list */}
+        {/* Checks */}
         <div className="lg:col-span-2 bg-card rounded-xl border border-card-border shadow-sm overflow-hidden flex flex-col">
-          <div className="px-5 py-3.5 border-b border-border flex items-center justify-between gap-3 flex-wrap">
-            <h2 className="font-semibold text-foreground">SEO Checks & Fixes</h2>
+          <div className="px-5 py-3.5 border-b border-border flex items-center justify-between gap-3 flex-wrap bg-muted/30">
+            <h2 className="font-bold text-foreground">SEO Checks & Fixes</h2>
             {result && (
               <div className="flex gap-1">
                 {(["all", "fail", "warning", "pass"] as const).map((f) => (
                   <button key={f} onClick={() => setFilter(f)}
-                    className={`px-2.5 py-1 text-xs rounded-md font-medium transition-colors ${filter === f ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/80"}`}>
-                    {f === "all" ? "All" : f === "fail" ? "❌ Failed" : f === "warning" ? "⚠ Warnings" : "✓ Passed"}
+                    className={cls("px-2.5 py-1 text-[11px] rounded-md font-semibold transition-colors",
+                      filter === f ? "bg-primary text-primary-foreground" : "bg-background border border-border text-muted-foreground hover:bg-muted")}>
+                    {f === "all" ? `All (${result.checks.length})` : f === "fail" ? `✗ Failed (${result.summary.failed})` : f === "warning" ? `⚠ Warn (${result.summary.warnings})` : `✓ Pass (${result.summary.passed})`}
                   </button>
                 ))}
               </div>
             )}
           </div>
 
-          <div className="overflow-auto flex-1 max-h-[650px]">
+          <div className="overflow-auto flex-1 max-h-[680px]">
             {!result && !loading ? (
-              <div className="flex flex-col items-center justify-center py-20 text-center px-6">
-                <div className="w-14 h-14 rounded-full bg-muted flex items-center justify-center mb-4 text-2xl">🔍</div>
-                <p className="text-sm font-semibold text-foreground">Enter your URL and click Analyze</p>
-                <p className="text-xs text-muted-foreground mt-1 max-w-xs">We'll check every factor Google uses to rank your site and show you exactly what to fix.</p>
+              <div className="flex flex-col items-center justify-center py-24 text-center px-6">
+                <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center mb-4 text-3xl">🔍</div>
+                <p className="text-sm font-bold text-foreground">Enter your URL and click Analyze</p>
+                <p className="text-xs text-muted-foreground mt-1 max-w-xs">We check every factor Google uses to rank sites — and show exactly what HTML to add/fix.</p>
               </div>
             ) : loading ? (
-              <div className="flex flex-col items-center justify-center py-20 gap-3">
-                <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-                <p className="text-sm text-muted-foreground">Fetching and analyzing your site…</p>
+              <div className="flex flex-col items-center justify-center py-24 gap-4">
+                <div className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+                <div className="text-center">
+                  <p className="text-sm font-semibold text-foreground">Fetching and analyzing your site…</p>
+                  <p className="text-xs text-muted-foreground mt-1">Checking 16+ SEO factors</p>
+                </div>
               </div>
             ) : (
               <div className="divide-y divide-border">
-                {filtered.map((check) => (
-                  <div key={check.id} className="px-5 py-4 hover:bg-muted/20 transition-colors">
-                    <div className="flex items-start gap-3">
-                      <span className={`mt-0.5 flex-shrink-0 w-6 h-6 rounded-full border flex items-center justify-center text-xs font-bold ${statusColor(check.status)}`}>
-                        {statusIcon(check.status)}
-                      </span>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <p className="text-sm font-semibold text-foreground">{check.label}</p>
-                          <span className={`w-2 h-2 rounded-full flex-shrink-0 ${impactDot(check.impact)}`} title={`${check.impact} impact`} />
-                          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">{check.impact} impact</span>
-                        </div>
-                        {check.value && (
-                          <p className="text-xs font-mono text-muted-foreground mt-0.5 truncate max-w-full">{check.value}</p>
-                        )}
-                        {check.status !== "pass" && (
-                          <div className="mt-2 bg-muted/50 rounded-lg px-3 py-2">
-                            <p className="text-xs text-foreground whitespace-pre-wrap leading-relaxed">{check.recommendation}</p>
+                {filtered.map((check) => {
+                  const { text, code } = extractCode(check.recommendation);
+                  return (
+                    <div key={check.id} className={cls("px-5 py-4 transition-colors hover:bg-muted/20", check.status === "fail" && "border-l-2 border-red-400", check.status === "warning" && "border-l-2 border-yellow-400")}>
+                      <div className="flex items-start gap-3">
+                        <span className={cls("mt-0.5 flex-shrink-0 w-6 h-6 rounded-full border flex items-center justify-center text-xs font-bold", statusStyle(check.status))}>
+                          {statusIcon(check.status)}
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="text-sm font-semibold text-foreground">{check.label}</p>
+                            <span className={cls("text-[10px] px-1.5 py-0.5 rounded font-semibold uppercase tracking-wide", impactBadge(check.impact))}>
+                              {check.impact}
+                            </span>
                           </div>
-                        )}
+                          {check.value && (
+                            <p className="text-xs font-mono text-muted-foreground mt-0.5 truncate">{check.value}</p>
+                          )}
+                          {check.status !== "pass" && (
+                            <div className="mt-2 space-y-2">
+                              <p className="text-xs text-foreground leading-relaxed">{text}</p>
+                              {code && (
+                                <div className="relative">
+                                  <pre className="text-[11px] font-mono bg-gray-900 text-green-300 rounded-lg p-3 overflow-x-auto whitespace-pre-wrap leading-relaxed">{code}</pre>
+                                  <button
+                                    onClick={() => copy(code, check.id)}
+                                    className="absolute top-2 right-2 px-2 py-1 text-[10px] font-semibold rounded bg-gray-700 hover:bg-gray-600 text-gray-200 transition-colors">
+                                    {copied === check.id ? "✓ Copied!" : "📋 Copy"}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {check.status === "pass" && (
+                            <p className="text-xs text-emerald-700 mt-1">{check.recommendation}</p>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
                 {filtered.length === 0 && result && (
-                  <div className="py-12 text-center text-sm text-muted-foreground">No checks match this filter.</div>
+                  <div className="py-16 text-center text-sm text-muted-foreground">No checks match this filter.</div>
                 )}
               </div>
             )}
@@ -244,20 +282,19 @@ function SeoTab({ defaultUrl }: { defaultUrl: string }) {
         </div>
       </div>
 
-      {/* Top keywords found */}
       {result && result.keywords.length > 0 && (
         <div className="bg-card rounded-xl border border-card-border shadow-sm p-5">
-          <h3 className="font-semibold text-foreground mb-3">Top Keywords Found on Your Page</h3>
+          <h3 className="font-bold text-foreground mb-3">Top Keywords Found on Your Page</h3>
           <div className="flex flex-wrap gap-2">
             {result.keywords.slice(0, 30).map((k) => (
               <span key={k.word} className="inline-flex items-center gap-1.5 bg-muted px-2.5 py-1 rounded-lg text-xs">
-                <span className="font-mono font-medium text-foreground">{k.word}</span>
+                <span className="font-mono font-semibold text-foreground">{k.word}</span>
                 <span className="text-muted-foreground">×{k.count}</span>
                 <span className="text-[10px] text-muted-foreground">({k.density})</span>
               </span>
             ))}
           </div>
-          <p className="text-xs text-muted-foreground mt-3">These are the words Google uses to determine what your page is about. Your target keywords should appear near the top of this list.</p>
+          <p className="text-xs text-muted-foreground mt-3">Your target keywords should appear near the top of this list. If they don't, add them to your page's headings and body text.</p>
         </div>
       )}
     </div>
@@ -265,26 +302,27 @@ function SeoTab({ defaultUrl }: { defaultUrl: string }) {
 }
 
 // ── Bot Dashboard ─────────────────────────────────────────────────────────────
+const MODES = [
+  { value: "google", label: "Google", icon: "🔍", desc: "Google search referrer" },
+  { value: "bing", label: "Bing", icon: "🅱️", desc: "Bing search referrer" },
+  { value: "social", label: "Social", icon: "📱", desc: "Social media referrer" },
+  { value: "mixed", label: "Mixed ⚡", icon: "⚡", desc: "Rotates all sources" },
+] as const;
+
 function BotDashboard() {
   const qc = useQueryClient();
   const [url, setUrl] = useState("https://sphn.online");
-  const [visits, setVisits] = useState(500);
-  const [delayMin, setDelayMin] = useState(1000);
-  const [delayMax, setDelayMax] = useState(3000);
+  const [visits, setVisits] = useState(100);
+  const [delayMin, setDelayMin] = useState(2000);
+  const [delayMax, setDelayMax] = useState(5000);
   const [mode, setMode] = useState<"google" | "bing" | "social" | "mixed">("mixed");
   const [keywords, setKeywords] = useState("sphn online\nsphn test\nsphn exam\nsphn");
   const [pingLog, setPingLog] = useState<{ service: string; success: boolean; message: string }[]>([]);
   const [pinging, setPinging] = useState(false);
 
-  const { data: status } = useGetBotStatus({
-    query: { queryKey: getGetBotStatusQueryKey(), refetchInterval: 1500 },
-  });
-  const { data: history } = useGetBotHistory({
-    query: { queryKey: getGetBotHistoryQueryKey(), refetchInterval: 2000 },
-  });
-  const { data: stats } = useGetBotStats({
-    query: { queryKey: getGetBotStatsQueryKey(), refetchInterval: 2000 },
-  });
+  const { data: status } = useGetBotStatus({ query: { queryKey: getGetBotStatusQueryKey(), refetchInterval: 1500 } });
+  const { data: history } = useGetBotHistory({ query: { queryKey: getGetBotHistoryQueryKey(), refetchInterval: 2000 } });
+  const { data: stats } = useGetBotStats({ query: { queryKey: getGetBotStatsQueryKey(), refetchInterval: 2000 } });
 
   const startMut = useStartBot({
     mutation: {
@@ -295,15 +333,10 @@ function BotDashboard() {
       },
     },
   });
-  const stopMut = useStopBot({
-    mutation: { onSuccess: () => qc.invalidateQueries({ queryKey: getGetBotStatusQueryKey() }) },
-  });
+  const stopMut = useStopBot({ mutation: { onSuccess: () => qc.invalidateQueries({ queryKey: getGetBotStatusQueryKey() }) } });
   const pingMut = usePingSearchEngines({
     mutation: {
-      onSuccess: (data) => {
-        setPingLog(data.results ?? []);
-        setPinging(false);
-      },
+      onSuccess: (data) => { setPingLog(data.results ?? []); setPinging(false); },
       onError: () => setPinging(false),
     },
   });
@@ -317,42 +350,68 @@ function BotDashboard() {
     startMut.mutate({ data: { targetUrl: url, totalVisits: visits, delayMin, delayMax, mode, keywords: kws } });
   };
 
-  const handlePing = () => {
-    setPinging(true);
-    setPingLog([]);
-    pingMut.mutate({ data: { url } });
+  const devInfo = (ua: string) => {
+    const isMobile = ua.includes("iPhone") || (ua.includes("Android") && ua.includes("Mobile"));
+    const isTablet = ua.includes("iPad");
+    const browser = ua.includes("Firefox") ? "Firefox" : ua.includes("Edg/") ? "Edge" : (ua.includes("Safari") && !ua.includes("Chrome")) ? "Safari" : "Chrome";
+    const type = isMobile ? "📱 Mobile" : isTablet ? "📟 Tablet" : "🖥 Desktop";
+    return `${type} / ${browser}`;
   };
 
-  const statusBadge = () => {
-    if (!session) return <span className={tag("Idle", "bg-gray-100 text-gray-500")}>Idle</span>;
-    if (session.status === "running") return <span className={tag("Running", "bg-emerald-100 text-emerald-700")}>● Running</span>;
-    if (session.status === "completed") return <span className={tag("Done", "bg-blue-100 text-blue-700")}>✓ Completed</span>;
-    return <span className={tag("Stopped", "bg-amber-100 text-amber-700")}>■ Stopped</span>;
+  const sourceStyle = (src: string) => {
+    if (src.includes("→ internal")) return "bg-gray-100 text-gray-500";
+    if (src.toLowerCase().includes("google")) return "bg-blue-50 text-blue-700 font-semibold";
+    if (src.toLowerCase().includes("bing")) return "bg-green-50 text-green-700 font-semibold";
+    if (src.toLowerCase().includes("duck")) return "bg-orange-50 text-orange-700 font-semibold";
+    if (src.toLowerCase().includes("yahoo")) return "bg-purple-50 text-purple-700 font-semibold";
+    return "bg-pink-50 text-pink-700 font-semibold";
   };
 
-  const sourceColor = (src: string) => {
-    if (src.includes("→ internal")) return "bg-gray-100 text-gray-600";
-    if (src.toLowerCase().includes("google")) return "bg-blue-50 text-blue-700";
-    if (src.toLowerCase().includes("bing")) return "bg-green-50 text-green-700";
-    if (src.toLowerCase().includes("duck")) return "bg-orange-50 text-orange-700";
-    return "bg-purple-50 text-purple-700";
+  const statusCell = (log: { success: boolean; statusCode: number | null; errorMessage: string | null }) => {
+    if (!log.success) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-50 text-red-700 border border-red-200">
+          ✗ {log.errorMessage?.includes("HTTP") ? log.errorMessage : "Failed"}
+        </span>
+      );
+    }
+    const sc = log.statusCode;
+    if (sc === 200 || sc === 201) return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">✓ {sc}</span>;
+    if (sc && sc >= 300 && sc < 400) return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200">↪ {sc}</span>;
+    return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200">⚠ {sc}</span>;
   };
 
-  const fmt = (ms: number) => ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
+  const remaining = session ? session.totalVisits - session.completedVisits : 0;
+  const eta = fmtEta(remaining, stats?.avgResponseTime ?? null);
 
   return (
-    <div className="space-y-5">
-      {/* Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+    <div className="space-y-4">
+      {/* Real browser banner */}
+      <div className="bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-xl px-4 py-3 flex items-center gap-3">
+        <span className="text-xl">🌐</span>
+        <div className="flex-1">
+          <p className="text-xs font-bold text-emerald-800">Real Browser Mode — Chromium 138</p>
+          <p className="text-[11px] text-emerald-700">Every visit opens a real Chrome browser tab. Bypasses Cloudflare, fires Google Analytics, loads the full page. Visits take 2–5 seconds each (like a real human).</p>
+        </div>
+        <div className="flex-shrink-0 bg-emerald-100 border border-emerald-300 rounded-lg px-2.5 py-1.5 text-center">
+          <p className="text-[10px] font-bold text-emerald-700 uppercase tracking-wide">Status</p>
+          <p className="text-xs font-black text-emerald-800">{isRunning ? "🟢 Active" : "⚪ Idle"}</p>
+        </div>
+      </div>
+
+      {/* Stats row */}
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         {[
-          { label: "Total Visits", value: stats?.totalVisits ?? 0, color: "text-primary" },
-          { label: "Successful", value: stats?.successfulVisits ?? 0, color: "text-emerald-600" },
-          { label: "Failed", value: stats?.failedVisits ?? 0, color: "text-destructive" },
-          { label: "Success Rate", value: `${stats?.successRate ?? 0}%`, color: "text-blue-600" },
+          { label: "Total Visits", value: stats?.totalVisits ?? 0, color: "text-primary", sub: `${stats?.totalSessions ?? 0} session${(stats?.totalSessions ?? 0) !== 1 ? "s" : ""}` },
+          { label: "Successful", value: stats?.successfulVisits ?? 0, color: "text-emerald-600", sub: "200 OK" },
+          { label: "Failed", value: stats?.failedVisits ?? 0, color: "text-red-500", sub: "network errors" },
+          { label: "Success Rate", value: `${stats?.successRate ?? 0}%`, color: stats && stats.successRate >= 80 ? "text-emerald-600" : "text-amber-600", sub: "of visits" },
+          { label: "Avg Load Time", value: stats?.avgResponseTime ? fmt(stats.avgResponseTime) : "—", color: "text-blue-600", sub: "per page" },
         ].map((s) => (
           <div key={s.label} className="bg-card rounded-xl border border-card-border p-4 shadow-sm">
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">{s.label}</p>
-            <p className={`text-3xl font-bold mt-1 ${s.color}`}>{s.value}</p>
+            <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">{s.label}</p>
+            <p className={cls("text-2xl font-black mt-1 leading-none", s.color)}>{s.value}</p>
+            <p className="text-[10px] text-muted-foreground mt-1">{s.sub}</p>
           </div>
         ))}
       </div>
@@ -361,22 +420,33 @@ function BotDashboard() {
         {/* Config */}
         <div className="lg:col-span-2 space-y-4">
           <div className="bg-card rounded-xl border border-card-border shadow-sm p-5 space-y-4">
-            <h2 className="font-semibold text-foreground">Bot Configuration</h2>
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-foreground">Bot Configuration</h2>
+              {session && (
+                <span className={cls("text-[11px] px-2 py-0.5 rounded-full font-bold border",
+                  session.status === "running" ? "bg-emerald-50 text-emerald-700 border-emerald-200" :
+                  session.status === "completed" ? "bg-blue-50 text-blue-700 border-blue-200" :
+                  "bg-amber-50 text-amber-700 border-amber-200")}>
+                  {session.status === "running" ? "● Running" : session.status === "completed" ? "✓ Done" : "■ Stopped"}
+                </span>
+              )}
+            </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Target URL</label>
+              <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">Target URL</label>
               <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} disabled={isRunning}
                 className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm font-mono focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
                 placeholder="https://example.com" />
             </div>
 
             <div className="space-y-2">
-              <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Traffic Source</label>
+              <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">Traffic Source</label>
               <div className="grid grid-cols-2 gap-2">
                 {MODES.map((m) => (
                   <button key={m.value} onClick={() => !isRunning && setMode(m.value)} disabled={isRunning}
-                    className={`text-left px-3 py-2 rounded-lg border text-xs transition-all disabled:opacity-50 ${mode === m.value ? "border-primary bg-accent text-accent-foreground font-medium" : "border-border hover:border-primary/50 text-foreground"}`}>
-                    <div className="font-medium">{m.icon} {m.label}</div>
+                    className={cls("text-left px-3 py-2.5 rounded-lg border text-xs transition-all disabled:opacity-50",
+                      mode === m.value ? "border-primary bg-primary/5 text-primary font-semibold" : "border-border hover:border-primary/40 text-foreground")}>
+                    <div className="font-semibold">{m.icon} {m.label}</div>
                     <div className="text-muted-foreground mt-0.5 text-[10px] leading-tight">{m.desc}</div>
                   </button>
                 ))}
@@ -384,53 +454,58 @@ function BotDashboard() {
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Search Keywords (one per line)</label>
+              <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">Search Keywords</label>
               <textarea value={keywords} onChange={(e) => setKeywords(e.target.value)} disabled={isRunning} rows={3}
                 className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm font-mono focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50 resize-none"
                 placeholder="sphn online&#10;sphn test&#10;sphn.online" />
+              <p className="text-[10px] text-muted-foreground">Used as Google/Bing search terms before clicking your site</p>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Total Page Views</label>
-                <input type="number" value={visits} onChange={(e) => setVisits(Number(e.target.value))} disabled={isRunning} min={1}
+                <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">Total Visits</label>
+                <input type="number" value={visits} onChange={(e) => setVisits(Number(e.target.value))} disabled={isRunning} min={1} max={10000}
                   className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50" />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Session Interval</label>
+                <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">Session Gap</label>
                 <div className="flex gap-1 items-center">
                   <select value={delayMin} onChange={(e) => setDelayMin(Number(e.target.value))} disabled={isRunning}
                     className="flex-1 px-2 py-2 rounded-lg border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50">
-                    {[500,1000,2000,3000,5000,10000,15000,20000].map(v => <option key={v} value={v}>{v < 1000 ? `${v}ms` : `${v/1000}s`}</option>)}
+                    {[500,1000,2000,3000,5000,10000,15000,30000].map(v => <option key={v} value={v}>{v < 1000 ? `${v}ms` : `${v/1000}s`}</option>)}
                   </select>
-                  <span className="text-muted-foreground text-xs">–</span>
+                  <span className="text-muted-foreground text-xs font-bold">–</span>
                   <select value={delayMax} onChange={(e) => setDelayMax(Number(e.target.value))} disabled={isRunning}
                     className="flex-1 px-2 py-2 rounded-lg border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50">
-                    {[1000,2000,3000,5000,10000,15000,30000,45000,60000].map(v => <option key={v} value={v}>{v < 1000 ? `${v}ms` : `${v/1000}s`}</option>)}
+                    {[1000,2000,3000,5000,10000,15000,30000,60000].map(v => <option key={v} value={v}>{v < 1000 ? `${v}ms` : `${v/1000}s`}</option>)}
                   </select>
                 </div>
               </div>
             </div>
 
             {session && (
-              <div className="space-y-1.5">
+              <div className="space-y-2 bg-muted/30 rounded-lg p-3">
                 <div className="flex justify-between text-xs">
-                  <span className="text-muted-foreground">Progress</span>
-                  <span className="font-medium">{session.completedVisits}/{session.totalVisits} visits</span>
+                  <span className="text-muted-foreground font-medium">Progress</span>
+                  <span className="font-bold text-foreground">{session.completedVisits} / {session.totalVisits} visits</span>
                 </div>
-                <div className="h-2 bg-secondary rounded-full overflow-hidden">
-                  <div className="h-full bg-primary rounded-full transition-all duration-700" style={{ width: `${progress}%` }} />
+                <div className="h-2.5 bg-secondary rounded-full overflow-hidden">
+                  <div className="h-full bg-gradient-to-r from-primary to-blue-400 rounded-full transition-all duration-700" style={{ width: `${progress}%` }} />
+                </div>
+                <div className="flex justify-between text-[10px] text-muted-foreground">
+                  <span>{progress}% complete</span>
+                  <span>ETA: {isRunning ? eta : "—"}</span>
                 </div>
               </div>
             )}
 
             <div className="flex gap-2">
               <button onClick={handleStart} disabled={isRunning || startMut.isPending}
-                className="flex-1 py-2.5 rounded-lg bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity">
+                className="flex-1 py-3 rounded-lg bg-gradient-to-r from-primary to-blue-500 text-primary-foreground text-sm font-bold hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity shadow-sm">
                 {startMut.isPending ? "Starting…" : "▶ Start Bot"}
               </button>
               <button onClick={() => stopMut.mutate({})} disabled={!isRunning}
-                className="flex-1 py-2.5 rounded-lg bg-destructive text-destructive-foreground text-sm font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity">
+                className="flex-1 py-3 rounded-lg bg-red-500 text-white text-sm font-bold hover:bg-red-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shadow-sm">
                 ■ Stop
               </button>
             </div>
@@ -439,20 +514,20 @@ function BotDashboard() {
           {/* Ping */}
           <div className="bg-card rounded-xl border border-card-border shadow-sm p-5 space-y-3">
             <div>
-              <h2 className="font-semibold text-foreground">Ping Search Engines</h2>
-              <p className="text-xs text-muted-foreground mt-0.5">Tells Google & Bing your site exists — gets it indexed faster.</p>
+              <h2 className="font-bold text-foreground">Ping Search Engines</h2>
+              <p className="text-xs text-muted-foreground mt-0.5">Tells Google & Bing your site exists — accelerates indexing.</p>
             </div>
-            <button onClick={handlePing} disabled={pinging}
-              className="w-full py-2.5 rounded-lg border border-primary text-primary text-sm font-semibold hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
-              {pinging ? "Pinging…" : "📡 Ping Google, Bing & More"}
+            <button onClick={() => { setPinging(true); setPingLog([]); pingMut.mutate({ data: { url } }); }} disabled={pinging}
+              className="w-full py-2.5 rounded-lg border-2 border-primary text-primary text-sm font-bold hover:bg-primary hover:text-primary-foreground disabled:opacity-50 transition-colors">
+              {pinging ? "📡 Pinging…" : "📡 Ping Google, Bing & More"}
             </button>
             {pingLog.length > 0 && (
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 bg-muted/30 rounded-lg p-3">
                 {pingLog.map((r, i) => (
                   <div key={i} className="flex items-center gap-2 text-xs">
-                    <span className={r.success ? "text-emerald-600" : "text-destructive"}>{r.success ? "✓" : "✗"}</span>
-                    <span className="font-medium text-foreground">{r.service}</span>
-                    <span className="text-muted-foreground">{r.message}</span>
+                    <span className={r.success ? "text-emerald-600 font-bold" : "text-red-500 font-bold"}>{r.success ? "✓" : "✗"}</span>
+                    <span className="font-semibold text-foreground">{r.service}</span>
+                    <span className="text-muted-foreground text-[10px] ml-auto">{r.message}</span>
                   </div>
                 ))}
               </div>
@@ -460,85 +535,76 @@ function BotDashboard() {
           </div>
         </div>
 
-        {/* Visit log */}
+        {/* Live log */}
         <div className="lg:col-span-3 bg-card rounded-xl border border-card-border shadow-sm overflow-hidden flex flex-col">
-          <div className="px-5 py-3.5 border-b border-border flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <h2 className="font-semibold text-foreground">Live Visit Log</h2>
-              {isRunning && <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />}
+          <div className="px-5 py-3.5 border-b border-border flex items-center justify-between bg-muted/30">
+            <div className="flex items-center gap-2.5">
+              <h2 className="font-bold text-foreground">Live Visit Log</h2>
+              {isRunning && (
+                <div className="flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  <span className="text-[10px] text-emerald-600 font-semibold">Live</span>
+                </div>
+              )}
             </div>
-            <span className="text-xs text-muted-foreground">{history?.length ?? 0} entries</span>
+            <div className="flex items-center gap-3 text-xs text-muted-foreground">
+              <span className="font-medium">{history?.length ?? 0} entries</span>
+              {stats?.avgResponseTime && <span className="bg-muted rounded px-2 py-0.5">{fmt(stats.avgResponseTime)} avg</span>}
+            </div>
           </div>
+
           <div className="overflow-auto flex-1 max-h-[600px]">
             {!history || history.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-16 text-center">
-                <div className="text-3xl mb-3">🤖</div>
-                <p className="text-sm font-medium text-foreground">No visits yet</p>
-                <p className="text-xs text-muted-foreground mt-1">Start the bot to see the live log</p>
+              <div className="flex flex-col items-center justify-center py-20 text-center px-6">
+                <div className="text-5xl mb-4">🤖</div>
+                <p className="text-sm font-bold text-foreground">No visits yet</p>
+                <p className="text-xs text-muted-foreground mt-1">Configure the bot and click ▶ Start Bot</p>
+                <div className="mt-4 bg-muted/50 rounded-xl px-4 py-3 text-[11px] text-muted-foreground max-w-xs text-left space-y-1">
+                  <p className="font-semibold text-foreground">What happens when you start:</p>
+                  <p>1. A real Chrome browser opens</p>
+                  <p>2. It searches Google for your keyword</p>
+                  <p>3. It visits your site with the search referrer</p>
+                  <p>4. Analytics fires as if a real user visited</p>
+                </div>
               </div>
             ) : (
               <table className="w-full text-xs">
                 <thead className="sticky top-0 bg-card border-b border-border z-10">
-                  <tr>
-                    <th className="text-left px-4 py-2.5 font-medium text-muted-foreground">#</th>
-                    <th className="text-left px-4 py-2.5 font-medium text-muted-foreground">Status</th>
-                    <th className="text-left px-4 py-2.5 font-medium text-muted-foreground">Source</th>
-                    <th className="text-left px-4 py-2.5 font-medium text-muted-foreground">Keyword</th>
-                    <th className="text-left px-4 py-2.5 font-medium text-muted-foreground">Device</th>
-                    <th className="text-left px-4 py-2.5 font-medium text-muted-foreground">Time</th>
+                  <tr className="bg-muted/40">
+                    <th className="text-left px-3 py-2.5 font-semibold text-muted-foreground">#</th>
+                    <th className="text-left px-3 py-2.5 font-semibold text-muted-foreground">Status</th>
+                    <th className="text-left px-3 py-2.5 font-semibold text-muted-foreground">Source</th>
+                    <th className="text-left px-3 py-2.5 font-semibold text-muted-foreground">Keyword</th>
+                    <th className="text-left px-3 py-2.5 font-semibold text-muted-foreground">Device</th>
+                    <th className="text-right px-3 py-2.5 font-semibold text-muted-foreground">Time</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {history.map((log) => {
-                    const ua = log.userAgent;
-                    const dev = ua.includes("iPhone") || (ua.includes("Android") && ua.includes("Mobile")) ? "📱 Mobile"
-                      : ua.includes("iPad") ? "📟 Tablet" : "🖥 Desktop";
-                    const browser = ua.includes("Firefox") ? "Firefox" : ua.includes("Edg/") ? "Edge"
-                      : (ua.includes("Safari") && !ua.includes("Chrome")) ? "Safari" : "Chrome";
-                    return (
-                      <tr key={log.id} className="border-b border-border last:border-0 hover:bg-muted/30 transition-colors">
-                        <td className="px-4 py-2.5 font-mono text-muted-foreground">{log.visitNumber}</td>
-                        <td className="px-4 py-2.5">
-                          {(() => {
-                            const sc = log.statusCode;
-                            if (!log.success) return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium bg-red-50 text-red-700">✗ Failed</span>;
-                            if (sc && sc >= 400) return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium bg-amber-50 text-amber-700" title={`HTTP ${sc}`}>⚠ {sc}</span>;
-                            return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium bg-emerald-50 text-emerald-700">✓ {sc ?? "OK"}</span>;
-                          })()}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <span className={`px-2 py-0.5 rounded-full font-medium ${sourceColor(log.source ?? "")}`}>{log.source}</span>
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-muted-foreground max-w-[120px] truncate">{log.keyword ?? "—"}</td>
-                        <td className="px-4 py-2.5 text-foreground">{dev} <span className="text-muted-foreground">/ {browser}</span></td>
-                        <td className="px-4 py-2.5 font-mono text-muted-foreground">{log.responseTime != null ? fmt(log.responseTime) : "—"}</td>
-                      </tr>
-                    );
-                  })}
+                  {history.map((log) => (
+                    <tr key={log.id} className="border-b border-border last:border-0 hover:bg-muted/20 transition-colors">
+                      <td className="px-3 py-2.5 font-mono text-muted-foreground text-[11px]">{log.visitNumber}</td>
+                      <td className="px-3 py-2.5">{statusCell(log)}</td>
+                      <td className="px-3 py-2.5">
+                        <span className={cls("text-[11px] px-2 py-0.5 rounded-md", sourceStyle(log.source))}>{log.source}</span>
+                      </td>
+                      <td className="px-3 py-2.5 text-muted-foreground font-mono text-[11px] max-w-[120px] truncate">{log.keyword ?? "—"}</td>
+                      <td className="px-3 py-2.5 text-muted-foreground text-[11px] whitespace-nowrap">{devInfo(log.userAgent)}</td>
+                      <td className="px-3 py-2.5 text-right font-mono text-[11px] text-muted-foreground whitespace-nowrap">
+                        {log.responseTime != null ? fmt(log.responseTime) : "—"}
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             )}
           </div>
         </div>
       </div>
-
-      {stats && stats.avgResponseTime != null && (
-        <div className="bg-card rounded-xl border border-card-border shadow-sm px-5 py-4 flex flex-wrap gap-8">
-          <div><p className="text-xs text-muted-foreground">Avg Response</p><p className="text-lg font-bold text-foreground mt-0.5">{fmt(stats.avgResponseTime)}</p></div>
-          <div><p className="text-xs text-muted-foreground">Sessions Run</p><p className="text-lg font-bold text-foreground mt-0.5">{stats.totalSessions}</p></div>
-          {session?.startedAt && (
-            <div><p className="text-xs text-muted-foreground">Started</p><p className="text-lg font-bold text-foreground mt-0.5">{new Date(session.startedAt).toLocaleTimeString()}</p></div>
-          )}
-          {session && (
-            <div><p className="text-xs text-muted-foreground">Mode</p><p className="text-lg font-bold text-foreground mt-0.5 capitalize">{session.mode}</p></div>
-          )}
-        </div>
-      )}
     </div>
   );
 }
 
-// ── Root App ──────────────────────────────────────────────────────────────────
+// ── Root ──────────────────────────────────────────────────────────────────────
 type TabId = "bot" | "seo";
 
 function Root() {
@@ -546,47 +612,44 @@ function Root() {
   const [botUrl] = useState("https://sphn.online");
 
   const tabs: { id: TabId; label: string; icon: string }[] = [
-    { id: "seo", label: "SEO Analyzer", icon: "🎯" },
     { id: "bot", label: "Traffic Bot", icon: "🤖" },
+    { id: "seo", label: "SEO Analyzer", icon: "🎯" },
   ];
 
   return (
-    <div className="min-h-screen bg-background">
-      {/* Header */}
-      <div className="border-b border-border bg-card shadow-sm sticky top-0 z-10">
-        <div className="max-w-6xl mx-auto px-6 py-3 flex items-center gap-4">
-          <div className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center shadow-sm flex-shrink-0">
-            <svg className="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-            </svg>
-          </div>
-          <div>
-            <h1 className="text-base font-bold text-foreground leading-none">SEO & Traffic Tool</h1>
-            <p className="text-xs text-muted-foreground mt-0.5">Rank higher on Google + boost traffic</p>
-          </div>
-          {/* Tab switcher */}
-          <div className="ml-auto flex items-center gap-1 bg-muted p-1 rounded-lg">
-            {tabs.map((t) => (
-              <button key={t.id} onClick={() => setTab(t.id)}
-                className={`px-3 py-1.5 text-sm font-medium rounded-md transition-all ${tab === t.id ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>
-                {t.icon} {t.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      <div className="max-w-6xl mx-auto px-6 py-6">
-        {tab === "seo" ? <SeoTab defaultUrl={botUrl} /> : <BotDashboard />}
-      </div>
-    </div>
-  );
-}
-
-export default function App() {
-  return (
     <QueryClientProvider client={queryClient}>
-      <Root />
+      <div className="min-h-screen bg-background">
+        {/* Header */}
+        <header className="sticky top-0 z-50 bg-card/95 backdrop-blur border-b border-border shadow-sm">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6">
+            <div className="flex items-center justify-between h-14">
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-primary to-blue-500 flex items-center justify-center text-sm">🤖</div>
+                <div>
+                  <p className="text-sm font-black text-foreground leading-none">SEO & Traffic Tool</p>
+                  <p className="text-[10px] text-muted-foreground">Rank higher on Google + boost traffic</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 bg-muted rounded-xl p-1">
+                {tabs.map((t) => (
+                  <button key={t.id} onClick={() => setTab(t.id)}
+                    className={cls("px-4 py-2 rounded-lg text-sm font-semibold transition-all",
+                      tab === t.id ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
+                    {t.icon} {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </header>
+
+        {/* Content */}
+        <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
+          {tab === "bot" ? <BotDashboard /> : <SeoTab defaultUrl={botUrl} />}
+        </main>
+      </div>
     </QueryClientProvider>
   );
 }
+
+export default Root;
