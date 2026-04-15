@@ -542,7 +542,7 @@ function BotDashboard() {
 type TabId = "bot" | "seo";
 
 function Root() {
-  const [tab, setTab] = useState<TabId>("seo");
+  const [tab, setTab] = useState<TabId>("bot");
   const [botUrl] = useState("https://sphn.online");
 
   const tabs: { id: TabId; label: string; icon: string }[] = [
