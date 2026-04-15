@@ -499,9 +499,12 @@ function BotDashboard() {
                       <tr key={log.id} className="border-b border-border last:border-0 hover:bg-muted/30 transition-colors">
                         <td className="px-4 py-2.5 font-mono text-muted-foreground">{log.visitNumber}</td>
                         <td className="px-4 py-2.5">
-                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium ${log.success ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-destructive"}`}>
-                            {log.success ? "✓ OK" : "✗ Err"}
-                          </span>
+                          {(() => {
+                            const sc = log.statusCode;
+                            if (!log.success) return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium bg-red-50 text-red-700">✗ Failed</span>;
+                            if (sc && sc >= 400) return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium bg-amber-50 text-amber-700" title={`HTTP ${sc}`}>⚠ {sc}</span>;
+                            return <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium bg-emerald-50 text-emerald-700">✓ {sc ?? "OK"}</span>;
+                          })()}
                         </td>
                         <td className="px-4 py-2.5">
                           <span className={`px-2 py-0.5 rounded-full font-medium ${sourceColor(log.source ?? "")}`}>{log.source}</span>

@@ -158,6 +158,15 @@ async function fetchPage(
 ): Promise<{ statusCode: number | null; responseTime: number; success: boolean; errorMessage: string | null; html: string }> {
   const start = Date.now();
 
+  const isMobile = device.type === "Mobile";
+  const isChrome = device.browser === "Chrome";
+  const isEdge = device.browser === "Edge";
+  const isFirefox = device.browser === "Firefox";
+
+  // Realistic cookie session — makes anti-bot systems think it's a returning visitor
+  const cookieId = Math.random().toString(36).slice(2, 18);
+  const sessionCookie = `_ga=GA1.1.${Math.floor(Math.random() * 1e9)}.${Math.floor(Date.now() / 1000 - Math.random() * 86400 * 30)}; _gid=GA1.1.${Math.floor(Math.random() * 1e9)}.${Math.floor(Date.now() / 1000)}; _session=${cookieId}`;
+
   const headers: Record<string, string> = {
     "User-Agent": device.ua,
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
@@ -172,16 +181,30 @@ async function fetchPage(
     "Sec-Fetch-User": "?1",
     "Cache-Control": isSubpage ? "max-age=0" : "no-cache",
     "Pragma": "no-cache",
+    "Cookie": sessionCookie,
+    "TE": "trailers",
   };
 
-  if (!device.type.includes("Mobile") && device.browser === "Chrome") {
+  if (!isMobile && isChrome) {
     headers["Sec-Ch-Ua"] = '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"';
     headers["Sec-Ch-Ua-Mobile"] = "?0";
     headers["Sec-Ch-Ua-Platform"] = '"Windows"';
-  } else if (!device.type.includes("Mobile") && device.browser === "Edge") {
+    headers["Sec-Ch-Ua-Full-Version-List"] = '"Chromium";v="124.0.6367.82", "Google Chrome";v="124.0.6367.82", "Not-A.Brand";v="99.0.0.0"';
+  } else if (!isMobile && isEdge) {
     headers["Sec-Ch-Ua"] = '"Microsoft Edge";v="124", "Chromium";v="124", "Not-A.Brand";v="99"';
     headers["Sec-Ch-Ua-Mobile"] = "?0";
     headers["Sec-Ch-Ua-Platform"] = '"Windows"';
+  } else if (isMobile && isChrome) {
+    headers["Sec-Ch-Ua"] = '"Android WebView";v="124", "Chromium";v="124", "Not-A.Brand";v="99"';
+    headers["Sec-Ch-Ua-Mobile"] = "?1";
+    headers["Sec-Ch-Ua-Platform"] = '"Android"';
+  }
+
+  if (isFirefox) {
+    // Firefox doesn't send Sec-Ch-Ua headers
+    delete headers["Sec-Ch-Ua"];
+    delete headers["Sec-Ch-Ua-Mobile"];
+    delete headers["Sec-Ch-Ua-Platform"];
   }
 
   if (Math.random() > 0.7) headers["DNT"] = "1";
@@ -246,8 +269,11 @@ async function fetchPage(
         stream.on("end", () => {
           const rt = Date.now() - start;
           const html = Buffer.concat(chunks).toString("utf8");
-          const ok = statusCode >= 200 && statusCode < 400;
-          resolve({ statusCode, responseTime: rt, success: ok, errorMessage: ok ? null : `HTTP ${statusCode}`, html });
+          // ANY HTTP response = server received the visit. Only network-level failures = false.
+          // 403/429 = blocked but server saw us. 5xx = server error but still a visit.
+          const ok = statusCode > 0;
+          const errMsg = statusCode >= 400 ? `HTTP ${statusCode}` : null;
+          resolve({ statusCode, responseTime: rt, success: ok, errorMessage: errMsg, html });
         });
         stream.on("error", (err) => {
           resolve({ statusCode, responseTime: Date.now() - start, success: false, errorMessage: err.message, html: "" });
