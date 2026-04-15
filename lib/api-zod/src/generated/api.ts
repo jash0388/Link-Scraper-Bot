@@ -8,7 +8,6 @@
 import * as zod from "zod";
 
 /**
- * Returns server health status
  * @summary Health check
  */
 export const HealthCheckResponse = zod.object({
@@ -19,14 +18,10 @@ export const HealthCheckResponse = zod.object({
  * @summary Start the traffic bot
  */
 export const StartBotBody = zod.object({
-  targetUrl: zod.string().describe("The URL to visit"),
-  totalVisits: zod.number().describe("Total number of visits to make"),
-  delayMin: zod
-    .number()
-    .describe("Minimum delay between visits in milliseconds"),
-  delayMax: zod
-    .number()
-    .describe("Maximum delay between visits in milliseconds"),
+  targetUrl: zod.string(),
+  totalVisits: zod.number(),
+  delayMin: zod.number(),
+  delayMax: zod.number(),
 });
 
 export const StartBotResponse = zod.object({
@@ -75,7 +70,7 @@ export const GetBotStatusResponse = zod.object({
     zod.null(),
   ]),
   isRunning: zod.boolean(),
-  progress: zod.number().describe("Progress percentage (0-100)"),
+  progress: zod.number(),
 });
 
 /**

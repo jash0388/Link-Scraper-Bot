@@ -10,6 +10,5 @@ import type { BotSession } from "./botSession";
 export interface BotStatus {
   session: BotSession | null;
   isRunning: boolean;
-  /** Progress percentage (0-100) */
   progress: number;
 }

@@ -1,6 +1,5 @@
 openapi: 3.1.0
 info:
-  # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
   description: Traffic Bot API specification
@@ -18,7 +17,6 @@ paths:
       operationId: healthCheck
       tags: [health]
       summary: Health check
-      description: Returns server health status
       responses:
         "200":
           description: Healthy
@@ -129,16 +127,12 @@ components:
       properties:
         targetUrl:
           type: string
-          description: The URL to visit
         totalVisits:
           type: integer
-          description: Total number of visits to make
         delayMin:
           type: integer
-          description: Minimum delay between visits in milliseconds
         delayMax:
           type: integer
-          description: Maximum delay between visits in milliseconds
       required:
         - targetUrl
         - totalVisits
@@ -189,7 +183,6 @@ components:
           type: boolean
         progress:
           type: number
-          description: Progress percentage (0-100)
       required:
         - session
         - isRunning

@@ -14,13 +14,9 @@ export interface ErrorResponse {
 }
 
 export interface StartBotBody {
-  /** The URL to visit */
   targetUrl: string;
-  /** Total number of visits to make */
   totalVisits: number;
-  /** Minimum delay between visits in milliseconds */
   delayMin: number;
-  /** Maximum delay between visits in milliseconds */
   delayMax: number;
 }
 
@@ -51,7 +47,6 @@ export interface BotSession {
 export interface BotStatus {
   session: BotSession | null;
   isRunning: boolean;
-  /** Progress percentage (0-100) */
   progress: number;
 }
 
