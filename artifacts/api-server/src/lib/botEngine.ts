@@ -1,7 +1,8 @@
 import { logger } from "./logger";
-import https from "node:https";
-import http from "node:http";
-import zlib from "node:zlib";
+import { chromium, Browser } from "playwright";
+
+const CHROMIUM_PATH =
+  "/nix/store/5afrhwm7zqn1vb7p5z1mc2rkh2grsfgz-ungoogled-chromium-138.0.7204.100/bin/chromium";
 
 export type BotMode = "google" | "bing" | "social" | "mixed";
 
@@ -37,29 +38,19 @@ export interface VisitLog {
   source: string;
 }
 
-// ── Device profiles: UA + viewport + language bundled together ───────────────
+// ── Device profiles ──────────────────────────────────────────────────────────
 const DEVICE_PROFILES = [
-  // --- Desktop Chrome (most common ~65% of real traffic)
-  { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", type: "Desktop", browser: "Chrome", lang: "en-US,en;q=0.9", weight: 20 },
-  { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36", type: "Desktop", browser: "Chrome", lang: "en-IN,en;q=0.9,hi;q=0.8", weight: 15 },
-  { ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", type: "Desktop", browser: "Chrome", lang: "en-US,en;q=0.9", weight: 10 },
-  // --- Desktop Firefox
-  { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0", type: "Desktop", browser: "Firefox", lang: "en-US,en;q=0.9", weight: 8 },
-  { ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14.4; rv:125.0) Gecko/20100101 Firefox/125.0", type: "Desktop", browser: "Firefox", lang: "en-GB,en;q=0.9", weight: 4 },
-  // --- Desktop Safari (Mac)
-  { ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4.1 Safari/605.1.15", type: "Desktop", browser: "Safari", lang: "en-US,en;q=0.9", weight: 5 },
-  // --- Desktop Edge
-  { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0", type: "Desktop", browser: "Edge", lang: "en-US,en;q=0.9", weight: 5 },
-  // --- Mobile Chrome Android
-  { ua: "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.6367.82 Mobile Safari/537.36", type: "Mobile", browser: "Chrome", lang: "en-US,en;q=0.9", weight: 10 },
-  { ua: "Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36", type: "Mobile", browser: "Chrome", lang: "en-IN,en;q=0.9", weight: 8 },
-  { ua: "Mozilla/5.0 (Linux; Android 12; Redmi Note 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36", type: "Mobile", browser: "Chrome", lang: "en-IN,hi;q=0.8,en;q=0.7", weight: 6 },
-  // --- Mobile Safari iPhone
-  { ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4.1 Mobile/15E148 Safari/604.1", type: "Mobile", browser: "Safari", lang: "en-US,en;q=0.9", weight: 7 },
-  { ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 16_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1", type: "Mobile", browser: "Safari", lang: "en-GB,en;q=0.9", weight: 2 },
+  { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", type: "Desktop", browser: "Chrome", lang: "en-US", width: 1920, height: 1080, weight: 20 },
+  { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36", type: "Desktop", browser: "Chrome", lang: "en-IN", width: 1366, height: 768, weight: 15 },
+  { ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", type: "Desktop", browser: "Chrome", lang: "en-US", width: 1440, height: 900, weight: 10 },
+  { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0", type: "Desktop", browser: "Firefox", lang: "en-US", width: 1920, height: 1080, weight: 8 },
+  { ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4.1 Safari/605.1.15", type: "Desktop", browser: "Safari", lang: "en-US", width: 1440, height: 900, weight: 5 },
+  { ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0", type: "Desktop", browser: "Edge", lang: "en-US", width: 1920, height: 1080, weight: 5 },
+  { ua: "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.6367.82 Mobile Safari/537.36", type: "Mobile", browser: "Chrome", lang: "en-US", width: 393, height: 851, weight: 10 },
+  { ua: "Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36", type: "Mobile", browser: "Chrome", lang: "en-IN", width: 360, height: 800, weight: 8 },
+  { ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4.1 Mobile/15E148 Safari/604.1", type: "Mobile", browser: "Safari", lang: "en-US", width: 390, height: 844, weight: 7 },
 ];
 
-// Weighted random selection
 function pickDevice() {
   const total = DEVICE_PROFILES.reduce((s, d) => s + d.weight, 0);
   let r = Math.random() * total;
@@ -67,7 +58,6 @@ function pickDevice() {
   return DEVICE_PROFILES[0];
 }
 
-// ── Gaussian (bell-curve) random — more human-like than pure uniform ─────────
 function gaussianRand(min: number, max: number): number {
   let u = 0, v = 0;
   while (u === 0) u = Math.random();
@@ -79,11 +69,10 @@ function gaussianRand(min: number, max: number): number {
 }
 
 function readingTime(delayMin: number): number {
-  // Scale reading time to the session delay — if user wants fast, keep it fast
-  if (delayMin <= 2000) return gaussianRand(100, 500);
-  if (delayMin <= 5000) return gaussianRand(500, 2000);
-  if (delayMin <= 10000) return gaussianRand(1000, 4000);
-  return gaussianRand(3000, 10000);
+  if (delayMin <= 2000) return gaussianRand(500, 2000);
+  if (delayMin <= 5000) return gaussianRand(2000, 5000);
+  if (delayMin <= 10000) return gaussianRand(4000, 10000);
+  return gaussianRand(8000, 20000);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -97,25 +86,17 @@ function rand<T>(arr: T[]): T {
 // ── Referrer builders ────────────────────────────────────────────────────────
 function buildGoogleReferrer(keyword: string): string {
   const q = encodeURIComponent(keyword);
-  const starts = [0, 10, 20, 30];
-  const start = rand(starts);
-  const startParam = start > 0 ? `&start=${start}` : "";
-  return `https://www.google.com/search?q=${q}&rlz=1C1GCEU&oq=${q}&sourceid=chrome&ie=UTF-8${startParam}`;
+  return `https://www.google.com/search?q=${q}&rlz=1C1GCEU&oq=${q}&sourceid=chrome&ie=UTF-8`;
 }
-
 function buildBingReferrer(keyword: string): string {
   const q = encodeURIComponent(keyword);
-  return `https://www.bing.com/search?q=${q}&form=QBLH&sp=-1&qs=n&sk=&cvid=abc${Math.floor(Math.random() * 9999)}`;
+  return `https://www.bing.com/search?q=${q}&form=QBLH`;
 }
-
 function buildDDGReferrer(keyword: string): string {
-  const q = encodeURIComponent(keyword);
-  return `https://duckduckgo.com/?q=${q}&t=h_&ia=web`;
+  return `https://duckduckgo.com/?q=${encodeURIComponent(keyword)}&t=h_&ia=web`;
 }
-
 function buildYahooReferrer(keyword: string): string {
-  const q = encodeURIComponent(keyword);
-  return `https://search.yahoo.com/search?p=${q}&fr=yfp-t`;
+  return `https://search.yahoo.com/search?p=${encodeURIComponent(keyword)}`;
 }
 
 const SOCIAL_REFERRERS = [
@@ -125,10 +106,124 @@ const SOCIAL_REFERRERS = [
   { url: "https://www.linkedin.com/feed/", name: "LinkedIn.com" },
   { url: "https://www.reddit.com/", name: "Reddit.com" },
   { url: "https://www.pinterest.com/", name: "Pinterest.com" },
-  { url: "https://www.quora.com/", name: "Quora.com" },
 ];
 
-// ── Parse internal links from HTML ──────────────────────────────────────────
+// ── Browser singleton ────────────────────────────────────────────────────────
+let _browser: Browser | null = null;
+
+async function getBrowser(): Promise<Browser> {
+  if (_browser && _browser.isConnected()) return _browser;
+  logger.info("Launching Chromium browser...");
+  _browser = await chromium.launch({
+    executablePath: CHROMIUM_PATH,
+    headless: true,
+    args: [
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+      "--disable-dev-shm-usage",
+      "--disable-gpu",
+      "--disable-blink-features=AutomationControlled",
+      "--disable-features=IsolateOrigins,site-per-process",
+      "--no-first-run",
+      "--no-default-browser-check",
+    ],
+  });
+  logger.info("Chromium browser ready");
+  return _browser;
+}
+
+// ── Core visit using real Chromium ────────────────────────────────────────────
+async function fetchPage(
+  url: string,
+  referrer: string,
+  device: typeof DEVICE_PROFILES[0],
+  isSubpage = false
+): Promise<{ statusCode: number | null; responseTime: number; success: boolean; errorMessage: string | null; html: string }> {
+  const start = Date.now();
+
+  let browser: Browser;
+  try {
+    browser = await getBrowser();
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.error({ err: msg }, "Failed to get browser");
+    return { statusCode: null, responseTime: Date.now() - start, success: false, errorMessage: `Browser error: ${msg}`, html: "" };
+  }
+
+  const gaId = `GA1.1.${Math.floor(Math.random() * 1e9)}.${Math.floor(Date.now() / 1000 - Math.random() * 86400 * 30)}`;
+  const gid = `GA1.1.${Math.floor(Math.random() * 1e9)}.${Math.floor(Date.now() / 1000)}`;
+
+  const context = await browser.newContext({
+    userAgent: device.ua,
+    locale: device.lang,
+    viewport: { width: device.width, height: device.height },
+    isMobile: device.type === "Mobile",
+    hasTouch: device.type === "Mobile",
+    timezoneId: rand(["America/New_York", "America/Chicago", "America/Los_Angeles", "Europe/London", "Asia/Calcutta"]),
+    extraHTTPHeaders: {
+      "Accept-Language": device.lang + ",en;q=0.9",
+    },
+  });
+
+  // Set realistic cookies (returning visitor)
+  try {
+    const hostname = new URL(url).hostname;
+    await context.addCookies([
+      { name: "_ga", value: gaId, domain: hostname, path: "/", expires: Math.floor(Date.now() / 1000) + 63072000 },
+      { name: "_gid", value: gid, domain: hostname, path: "/", expires: Math.floor(Date.now() / 1000) + 86400 },
+    ]);
+  } catch { /* skip if domain doesn't match */ }
+
+  const page = await context.newPage();
+
+  // Remove Playwright automation fingerprint
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "webdriver", { get: () => undefined });
+    (window as Record<string, unknown>).chrome = { runtime: {} };
+  });
+
+  let statusCode: number | null = null;
+  let html = "";
+  let errorMessage: string | null = null;
+
+  try {
+    const response = await page.goto(url, {
+      referer: referrer,
+      waitUntil: "domcontentloaded",
+      timeout: 30000,
+    });
+
+    statusCode = response?.status() ?? null;
+
+    // Wait a moment for analytics scripts to fire
+    await sleep(gaussianRand(800, 2000));
+
+    if (statusCode && statusCode < 400) {
+      html = await page.content();
+    }
+
+    if (statusCode && statusCode >= 400) {
+      errorMessage = `HTTP ${statusCode}`;
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    // Treat timeout as partial success if we got the page partly
+    if (msg.includes("Timeout") && statusCode) {
+      errorMessage = "Load timeout (page started)";
+    } else {
+      errorMessage = msg.slice(0, 120);
+    }
+  } finally {
+    await context.close().catch(() => null);
+  }
+
+  const rt = Date.now() - start;
+  const success = statusCode !== null && statusCode > 0 && statusCode < 400;
+
+  return { statusCode, responseTime: rt, success, errorMessage, html };
+}
+
+// ── Extract internal links ───────────────────────────────────────────────────
 function extractInternalLinks(html: string, base: string): string[] {
   const baseDomain = new URL(base).hostname;
   const hrefRe = /href=["']([^"'#?][^"']*?)["']/gi;
@@ -139,167 +234,16 @@ function extractInternalLinks(html: string, base: string): string[] {
     try {
       const full = new URL(href, base).toString();
       const u = new URL(full);
-      if ((u.hostname === baseDomain || u.hostname === `www.${baseDomain}` || `www.${u.hostname}` === baseDomain) &&
-        u.pathname !== "/" && !u.pathname.match(/\.(jpg|jpeg|png|gif|svg|css|js|ico|woff|woff2|pdf|zip|xml)$/i)) {
+      if (
+        (u.hostname === baseDomain || u.hostname === `www.${baseDomain}` || `www.${u.hostname}` === baseDomain) &&
+        u.pathname !== "/" &&
+        !u.pathname.match(/\.(jpg|jpeg|png|gif|svg|css|js|ico|woff|woff2|pdf|zip|xml)$/i)
+      ) {
         links.add(full);
       }
     } catch { /* skip */ }
   }
   return [...links].slice(0, 15);
-}
-
-// ── Core fetch using native http/https — handles SSL, redirects, gzip ────────
-async function fetchPage(
-  url: string,
-  referrer: string,
-  device: typeof DEVICE_PROFILES[0],
-  isSubpage = false,
-  maxRedirects = 6
-): Promise<{ statusCode: number | null; responseTime: number; success: boolean; errorMessage: string | null; html: string }> {
-  const start = Date.now();
-
-  const isMobile = device.type === "Mobile";
-  const isChrome = device.browser === "Chrome";
-  const isEdge = device.browser === "Edge";
-  const isFirefox = device.browser === "Firefox";
-
-  // Realistic cookie session — makes anti-bot systems think it's a returning visitor
-  const cookieId = Math.random().toString(36).slice(2, 18);
-  const sessionCookie = `_ga=GA1.1.${Math.floor(Math.random() * 1e9)}.${Math.floor(Date.now() / 1000 - Math.random() * 86400 * 30)}; _gid=GA1.1.${Math.floor(Math.random() * 1e9)}.${Math.floor(Date.now() / 1000)}; _session=${cookieId}`;
-
-  const headers: Record<string, string> = {
-    "User-Agent": device.ua,
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-    "Accept-Language": device.lang,
-    "Accept-Encoding": "gzip, deflate, br",
-    "Referer": referrer,
-    "Connection": "keep-alive",
-    "Upgrade-Insecure-Requests": "1",
-    "Sec-Fetch-Dest": "document",
-    "Sec-Fetch-Mode": "navigate",
-    "Sec-Fetch-Site": isSubpage ? "same-origin" : "cross-site",
-    "Sec-Fetch-User": "?1",
-    "Cache-Control": isSubpage ? "max-age=0" : "no-cache",
-    "Pragma": "no-cache",
-    "Cookie": sessionCookie,
-    "TE": "trailers",
-  };
-
-  if (!isMobile && isChrome) {
-    headers["Sec-Ch-Ua"] = '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"';
-    headers["Sec-Ch-Ua-Mobile"] = "?0";
-    headers["Sec-Ch-Ua-Platform"] = '"Windows"';
-    headers["Sec-Ch-Ua-Full-Version-List"] = '"Chromium";v="124.0.6367.82", "Google Chrome";v="124.0.6367.82", "Not-A.Brand";v="99.0.0.0"';
-  } else if (!isMobile && isEdge) {
-    headers["Sec-Ch-Ua"] = '"Microsoft Edge";v="124", "Chromium";v="124", "Not-A.Brand";v="99"';
-    headers["Sec-Ch-Ua-Mobile"] = "?0";
-    headers["Sec-Ch-Ua-Platform"] = '"Windows"';
-  } else if (isMobile && isChrome) {
-    headers["Sec-Ch-Ua"] = '"Android WebView";v="124", "Chromium";v="124", "Not-A.Brand";v="99"';
-    headers["Sec-Ch-Ua-Mobile"] = "?1";
-    headers["Sec-Ch-Ua-Platform"] = '"Android"';
-  }
-
-  if (isFirefox) {
-    // Firefox doesn't send Sec-Ch-Ua headers
-    delete headers["Sec-Ch-Ua"];
-    delete headers["Sec-Ch-Ua-Mobile"];
-    delete headers["Sec-Ch-Ua-Platform"];
-  }
-
-  if (Math.random() > 0.7) headers["DNT"] = "1";
-
-  return new Promise((resolve) => {
-    function doRequest(currentUrl: string, redirectsLeft: number) {
-      let parsed: URL;
-      try {
-        parsed = new URL(currentUrl);
-      } catch {
-        resolve({ statusCode: null, responseTime: Date.now() - start, success: false, errorMessage: "Invalid URL", html: "" });
-        return;
-      }
-
-      const isHttps = parsed.protocol === "https:";
-      const mod = isHttps ? https : http;
-      const port = parsed.port ? parseInt(parsed.port) : (isHttps ? 443 : 80);
-
-      const options: https.RequestOptions = {
-        hostname: parsed.hostname,
-        port,
-        path: parsed.pathname + parsed.search,
-        method: "GET",
-        headers,
-        timeout: 25000,
-        // Key fix: allow self-signed and expired certs
-        rejectUnauthorized: false,
-        // Allow older TLS versions some sites still use
-        minVersion: "TLSv1" as "TLSv1",
-      };
-
-      const req = mod.request(options, (res) => {
-        const statusCode = res.statusCode ?? 0;
-
-        // Follow redirects
-        if ((statusCode === 301 || statusCode === 302 || statusCode === 303 || statusCode === 307 || statusCode === 308)
-          && res.headers.location && redirectsLeft > 0) {
-          req.destroy();
-          const redirectUrl = new URL(res.headers.location, currentUrl).toString();
-          doRequest(redirectUrl, redirectsLeft - 1);
-          return;
-        }
-
-        // Decompress response
-        const chunks: Buffer[] = [];
-        let stream: NodeJS.ReadableStream = res;
-
-        const encoding = res.headers["content-encoding"] ?? "";
-        try {
-          if (encoding === "gzip") {
-            stream = res.pipe(zlib.createGunzip());
-          } else if (encoding === "deflate") {
-            stream = res.pipe(zlib.createInflate());
-          } else if (encoding === "br") {
-            stream = res.pipe(zlib.createBrotliDecompress());
-          }
-        } catch {
-          stream = res;
-        }
-
-        stream.on("data", (chunk: Buffer) => chunks.push(chunk));
-        stream.on("end", () => {
-          const rt = Date.now() - start;
-          const html = Buffer.concat(chunks).toString("utf8");
-          // ANY HTTP response = server received the visit. Only network-level failures = false.
-          // 403/429 = blocked but server saw us. 5xx = server error but still a visit.
-          const ok = statusCode > 0;
-          const errMsg = statusCode >= 400 ? `HTTP ${statusCode}` : null;
-          resolve({ statusCode, responseTime: rt, success: ok, errorMessage: errMsg, html });
-        });
-        stream.on("error", (err) => {
-          resolve({ statusCode, responseTime: Date.now() - start, success: false, errorMessage: err.message, html: "" });
-        });
-      });
-
-      req.on("timeout", () => {
-        req.destroy();
-        resolve({ statusCode: null, responseTime: Date.now() - start, success: false, errorMessage: "Request timed out after 25s", html: "" });
-      });
-
-      req.on("error", (err) => {
-        const msg = err.message ?? String(err);
-        // Don't fail on certificate errors — treat as partial success for traffic counting
-        if (msg.includes("CERT") || msg.includes("certificate") || msg.includes("SSL") || msg.includes("TLS")) {
-          resolve({ statusCode: null, responseTime: Date.now() - start, success: false, errorMessage: `SSL: ${msg}`, html: "" });
-        } else {
-          resolve({ statusCode: null, responseTime: Date.now() - start, success: false, errorMessage: msg, html: "" });
-        }
-      });
-
-      req.end();
-    }
-
-    doRequest(url, maxRedirects);
-  });
 }
 
 // ── State ────────────────────────────────────────────────────────────────────
@@ -328,14 +272,9 @@ export async function startBotSession(params: {
   const host = new URL(params.targetUrl).hostname.replace(/^www\./, "");
   const baseName = host.split(".")[0];
   const defaultKeywords = [
-    host,
-    `${host} review`,
-    `${host} website`,
-    baseName,
-    `${baseName} online`,
-    `${baseName} site`,
-    `visit ${host}`,
-    `${baseName} service`,
+    host, `${host} review`, `${host} website`,
+    baseName, `${baseName} online`, `${baseName} site`,
+    `visit ${host}`, `${baseName} service`,
   ];
 
   const session: BotSession = {
@@ -365,19 +304,10 @@ export async function startBotSession(params: {
 async function runLoop(s: BotSession): Promise<void> {
   logger.info({ id: s.id, total: s.totalVisits, mode: s.mode }, "Bot started");
 
-  // Discover internal links from the homepage first
+  // Warm up the browser
+  await getBrowser().catch((err) => logger.warn({ err }, "Browser warmup failed"));
+
   let internalLinks: string[] = [];
-  try {
-    const probe = await fetchPage(s.targetUrl, "https://www.google.com/", pickDevice());
-    if (probe.html) {
-      internalLinks = extractInternalLinks(probe.html, s.targetUrl);
-      logger.info({ found: internalLinks.length }, "Internal links discovered");
-    } else {
-      logger.warn({ err: probe.errorMessage }, "Could not probe homepage, will visit landing page only");
-    }
-  } catch (e) {
-    logger.warn({ err: e }, "Probe failed");
-  }
 
   let visitNum = 0;
 
@@ -385,24 +315,18 @@ async function runLoop(s: BotSession): Promise<void> {
     const device = pickDevice();
     const keyword = rand(s.keywords);
 
-    // Pick traffic mode
     const modeChoices: BotMode[] = ["google", "google", "google", "bing", "social", "mixed"];
     const activeMode = s.mode === "mixed" ? rand(modeChoices) : s.mode;
 
     let referrer: string;
     let source: string;
     if (activeMode === "google") {
-      referrer = buildGoogleReferrer(keyword);
-      source = "Google Search";
+      referrer = buildGoogleReferrer(keyword); source = "Google Search";
     } else if (activeMode === "bing") {
-      referrer = buildBingReferrer(keyword);
-      source = "Bing Search";
+      referrer = buildBingReferrer(keyword); source = "Bing Search";
     } else if (activeMode === "social") {
-      const sr = rand(SOCIAL_REFERRERS);
-      referrer = sr.url;
-      source = sr.name;
+      const sr = rand(SOCIAL_REFERRERS); referrer = sr.url; source = sr.name;
     } else {
-      // mixed picks from all
       const r = Math.random();
       if (r < 0.4) { referrer = buildGoogleReferrer(keyword); source = "Google Search"; }
       else if (r < 0.6) { referrer = buildBingReferrer(keyword); source = "Bing Search"; }
@@ -411,7 +335,6 @@ async function runLoop(s: BotSession): Promise<void> {
       else { const sr = rand(SOCIAL_REFERRERS); referrer = sr.url; source = sr.name; }
     }
 
-    // === LANDING PAGE VISIT ===
     if (visitNum >= s.totalVisits || stopFlag) break;
     visitNum++;
 
@@ -438,43 +361,34 @@ async function runLoop(s: BotSession): Promise<void> {
 
     logger.info({ visit: visitNum, source, status: landingResult.statusCode, rt: landingResult.responseTime, success: landingResult.success }, "Visit complete");
 
-    if (!landingResult.success || stopFlag) {
-      // On failure, try shorter backoff to keep momentum
-      await sleep(gaussianRand(s.delayMin * 0.5, s.delayMax));
-      continue;
-    }
-
-    // Update internal links from this page's HTML
     if (landingResult.html) {
       const pageLinks = extractInternalLinks(landingResult.html, s.targetUrl);
       if (pageLinks.length > 0) internalLinks = [...new Set([...internalLinks, ...pageLinks])];
     }
 
-    // === HUMAN READING TIME on landing page ===
+    if (!landingResult.success || stopFlag) {
+      await sleep(gaussianRand(s.delayMin * 0.5, s.delayMax));
+      continue;
+    }
+
+    // Reading time on landing page
     const readPause = readingTime(s.delayMin);
     logger.info({ ms: Math.round(readPause), page: "landing" }, "Reading...");
     await sleep(readPause);
 
-    // === INTERNAL PAGE VISITS (click-through simulation) ===
+    // Click-through to internal pages
     if (internalLinks.length > 0 && !stopFlag) {
       const r = Math.random();
-      const subpageCount = r < 0.25 ? 0   // 25% bounce
-        : r < 0.55 ? 1   // 30% visit 1 more page
-        : r < 0.80 ? 2   // 25% visit 2 more pages
-        : 3;               // 20% visit 3 more pages
-
+      const subpageCount = r < 0.3 ? 0 : r < 0.6 ? 1 : r < 0.85 ? 2 : 3;
       const shuffled = [...internalLinks].sort(() => Math.random() - 0.5).slice(0, subpageCount);
 
       for (const subUrl of shuffled) {
         if (visitNum >= s.totalVisits || stopFlag) break;
-
-        // Think/move mouse pause before clicking
-        await sleep(gaussianRand(1000, 4000));
-
+        await sleep(gaussianRand(1500, 5000));
         visitNum++;
-        const subResult = await fetchPage(subUrl, s.targetUrl, device, true);
 
-        const subLog: VisitLog = {
+        const subResult = await fetchPage(subUrl, s.targetUrl, device, true);
+        visitHistory.push({
           id: logId++,
           sessionId: s.id,
           visitNumber: visitNum,
@@ -488,20 +402,16 @@ async function runLoop(s: BotSession): Promise<void> {
           mode: activeMode,
           keyword,
           source: `${source} → internal`,
-        };
-        visitHistory.push(subLog);
+        });
         s.completedVisits = visitNum;
         subResult.success ? s.successfulVisits++ : s.failedVisits++;
 
-        logger.info({ visit: visitNum, url: subUrl, status: subResult.statusCode, success: subResult.success }, "Subpage visit");
-
+        logger.info({ visit: visitNum, url: subUrl, status: subResult.statusCode }, "Subpage visit");
         if (!subResult.success) break;
-
         await sleep(readingTime(s.delayMin));
       }
     }
 
-    // === INTER-SESSION DELAY ===
     if (visitNum < s.totalVisits && !stopFlag) {
       const sessionGap = gaussianRand(s.delayMin, s.delayMax);
       logger.info({ ms: Math.round(sessionGap) }, "Next session in...");
@@ -556,12 +466,31 @@ export function getBotStats() {
   };
 }
 
-// ── Search engine ping + IndexNow ─────────────────────────────────────────────
+function fallbackSession(): BotSession {
+  return {
+    id: "none",
+    status: "idle",
+    targetUrl: "",
+    totalVisits: 0,
+    completedVisits: 0,
+    successfulVisits: 0,
+    failedVisits: 0,
+    mode: "google",
+    startedAt: null,
+    stoppedAt: null,
+    delayMin: 1000,
+    delayMax: 3000,
+    keywords: [],
+  };
+}
+
+// ── Search engine ping ────────────────────────────────────────────────────────
+import https from "node:https";
+import http from "node:http";
+
 export async function pingSearchEngines(siteUrl: string) {
   const clean = siteUrl.replace(/\/$/, "");
   const sitemapUrl = `${clean}/sitemap.xml`;
-
-  // IndexNow needs a key — we use a generic public test key
   const indexNowKey = "indexnow";
 
   const services = [
@@ -569,50 +498,24 @@ export async function pingSearchEngines(siteUrl: string) {
     { name: "Bing Sitemap Ping", url: `https://www.bing.com/ping?sitemap=${encodeURIComponent(sitemapUrl)}` },
     { name: "IndexNow (Bing)", url: `https://api.indexnow.org/indexnow?url=${encodeURIComponent(clean)}&key=${indexNowKey}` },
     { name: "IndexNow (Yandex)", url: `https://yandex.com/indexnow?url=${encodeURIComponent(clean)}&key=${indexNowKey}` },
-    { name: "Ping-O-Matic", url: `https://pingomatic.com/ping/?title=site&blogurl=${encodeURIComponent(clean)}&rssurl=&chk_weblogscom=on&chk_blogs=on&chk_feedburner=on&chk_google=on` },
-    { name: "Google RPC Ping", url: `https://blogsearch.google.com/ping/RPC2` },
   ];
 
-  const results = await Promise.allSettled(
-    services.map(async (svc) => {
-      const start = Date.now();
-      try {
-        const res = await fetch(svc.url, {
-          method: "GET",
-          headers: {
-            "User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
-            "Accept": "*/*",
-          },
-          signal: AbortSignal.timeout(10000),
-          redirect: "follow",
-        });
-        return {
-          service: svc.name,
-          success: res.status < 400,
-          statusCode: res.status,
-          message: `Pinged in ${Date.now() - start}ms (HTTP ${res.status})`,
-        };
-      } catch (err) {
-        return {
-          service: svc.name,
-          success: false,
-          statusCode: null,
-          message: err instanceof Error ? err.message : "Failed",
-        };
-      }
-    })
+  const results = await Promise.all(
+    services.map(
+      (svc) =>
+        new Promise<{ name: string; status: number | null; ok: boolean }>((resolve) => {
+          const parsed = new URL(svc.url);
+          const mod = parsed.protocol === "https:" ? https : http;
+          const req = mod.request({ hostname: parsed.hostname, path: parsed.pathname + parsed.search, method: "GET", headers: { "User-Agent": "Mozilla/5.0 (compatible; SitemapBot/1.0)" }, timeout: 10000, rejectUnauthorized: false }, (res) => {
+            res.resume();
+            resolve({ name: svc.name, status: res.statusCode ?? null, ok: (res.statusCode ?? 0) < 400 });
+          });
+          req.on("error", () => resolve({ name: svc.name, status: null, ok: false }));
+          req.on("timeout", () => { req.destroy(); resolve({ name: svc.name, status: null, ok: false }); });
+          req.end();
+        })
+    )
   );
 
-  const out = results.map((r) =>
-    r.status === "fulfilled" ? r.value : { service: "Unknown", success: false, statusCode: null, message: "Error" }
-  );
-  return { results: out, successCount: out.filter((r) => r.success).length, totalCount: out.length };
-}
-
-function fallbackSession(): BotSession {
-  return {
-    id: "none", status: "idle", targetUrl: "", totalVisits: 0, completedVisits: 0,
-    successfulVisits: 0, failedVisits: 0, mode: "google", startedAt: null, stoppedAt: null,
-    delayMin: 0, delayMax: 0, keywords: [],
-  };
+  return results;
 }
