@@ -1,4 +1,7 @@
 import { logger } from "./logger";
+import https from "node:https";
+import http from "node:http";
+import zlib from "node:zlib";
 
 export type BotMode = "google" | "bing" | "social" | "mixed";
 
@@ -66,22 +69,21 @@ function pickDevice() {
 
 // ── Gaussian (bell-curve) random — more human-like than pure uniform ─────────
 function gaussianRand(min: number, max: number): number {
-  // Box-Muller: clusters around midpoint
   let u = 0, v = 0;
   while (u === 0) u = Math.random();
   while (v === 0) v = Math.random();
-  let g = Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
-  // Map from standard normal (-3..3 range) to [min, max]
+  const g = Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
   const mid = (min + max) / 2;
   const spread = (max - min) / 6;
   return Math.max(min, Math.min(max, mid + g * spread));
 }
 
-// Simulate "reading" pause: humans read fast headlines (2s) or slow articles (45s)
-function readingTime(pageType: "landing" | "article" | "quick"): number {
-  if (pageType === "quick") return gaussianRand(2000, 8000);
-  if (pageType === "article") return gaussianRand(20000, 60000);
-  return gaussianRand(8000, 30000); // landing page
+function readingTime(delayMin: number): number {
+  // Scale reading time to the session delay — if user wants fast, keep it fast
+  if (delayMin <= 2000) return gaussianRand(100, 500);
+  if (delayMin <= 5000) return gaussianRand(500, 2000);
+  if (delayMin <= 10000) return gaussianRand(1000, 4000);
+  return gaussianRand(3000, 10000);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -92,12 +94,13 @@ function rand<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
-// ── Referrer builders — NEVER contact Google/Bing servers ───────────────────
+// ── Referrer builders ────────────────────────────────────────────────────────
 function buildGoogleReferrer(keyword: string): string {
   const q = encodeURIComponent(keyword);
-  const starts = [1, 2, 3, 4, 5, 6, 7, 8];
-  const start = rand(starts) === 1 ? "" : `&start=${(rand(starts) - 1) * 10}`;
-  return `https://www.google.com/search?q=${q}&rlz=1C1GCEU&oq=${q}&sourceid=chrome&ie=UTF-8${start}`;
+  const starts = [0, 10, 20, 30];
+  const start = rand(starts);
+  const startParam = start > 0 ? `&start=${start}` : "";
+  return `https://www.google.com/search?q=${q}&rlz=1C1GCEU&oq=${q}&sourceid=chrome&ie=UTF-8${startParam}`;
 }
 
 function buildBingReferrer(keyword: string): string {
@@ -110,18 +113,25 @@ function buildDDGReferrer(keyword: string): string {
   return `https://duckduckgo.com/?q=${q}&t=h_&ia=web`;
 }
 
+function buildYahooReferrer(keyword: string): string {
+  const q = encodeURIComponent(keyword);
+  return `https://search.yahoo.com/search?p=${q}&fr=yfp-t`;
+}
+
 const SOCIAL_REFERRERS = [
   { url: "https://www.facebook.com/", name: "Facebook.com" },
   { url: "https://t.co/", name: "Twitter/X" },
   { url: "https://www.instagram.com/", name: "Instagram.com" },
   { url: "https://www.linkedin.com/feed/", name: "LinkedIn.com" },
   { url: "https://www.reddit.com/", name: "Reddit.com" },
+  { url: "https://www.pinterest.com/", name: "Pinterest.com" },
+  { url: "https://www.quora.com/", name: "Quora.com" },
 ];
 
 // ── Parse internal links from HTML ──────────────────────────────────────────
 function extractInternalLinks(html: string, base: string): string[] {
   const baseDomain = new URL(base).hostname;
-  const hrefRe = /href=["']([^"'#?]+)["']/gi;
+  const hrefRe = /href=["']([^"'#?][^"']*?)["']/gi;
   const links = new Set<string>();
   let m: RegExpExecArray | null;
   while ((m = hrefRe.exec(html)) !== null) {
@@ -130,23 +140,23 @@ function extractInternalLinks(html: string, base: string): string[] {
       const full = new URL(href, base).toString();
       const u = new URL(full);
       if ((u.hostname === baseDomain || u.hostname === `www.${baseDomain}` || `www.${u.hostname}` === baseDomain) &&
-        u.pathname !== "/" && !u.pathname.match(/\.(jpg|jpeg|png|gif|svg|css|js|ico|woff|pdf)$/i)) {
+        u.pathname !== "/" && !u.pathname.match(/\.(jpg|jpeg|png|gif|svg|css|js|ico|woff|woff2|pdf|zip|xml)$/i)) {
         links.add(full);
       }
     } catch { /* skip */ }
   }
-  return [...links].slice(0, 10);
+  return [...links].slice(0, 15);
 }
 
-// ── Core browser-like fetch — realistic headers, no Google contact ───────────
+// ── Core fetch using native http/https — handles SSL, redirects, gzip ────────
 async function fetchPage(
   url: string,
   referrer: string,
   device: typeof DEVICE_PROFILES[0],
-  isSubpage = false
+  isSubpage = false,
+  maxRedirects = 6
 ): Promise<{ statusCode: number | null; responseTime: number; success: boolean; errorMessage: string | null; html: string }> {
   const start = Date.now();
-  const isMobile = device.type === "Mobile";
 
   const headers: Record<string, string> = {
     "User-Agent": device.ua,
@@ -161,38 +171,109 @@ async function fetchPage(
     "Sec-Fetch-Site": isSubpage ? "same-origin" : "cross-site",
     "Sec-Fetch-User": "?1",
     "Cache-Control": isSubpage ? "max-age=0" : "no-cache",
-    "DNT": Math.random() > 0.7 ? "1" : undefined as unknown as string,
-    ...((!isMobile && device.browser === "Chrome") ? {
-      "Sec-Ch-Ua": '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
-      "Sec-Ch-Ua-Mobile": "?0",
-      "Sec-Ch-Ua-Platform": '"Windows"',
-    } : {}),
-    ...((!isMobile && device.browser === "Edge") ? {
-      "Sec-Ch-Ua": '"Microsoft Edge";v="124", "Chromium";v="124", "Not-A.Brand";v="99"',
-      "Sec-Ch-Ua-Mobile": "?0",
-      "Sec-Ch-Ua-Platform": '"Windows"',
-    } : {}),
+    "Pragma": "no-cache",
   };
 
-  // Remove undefined values
-  Object.keys(headers).forEach(k => headers[k] === undefined && delete headers[k]);
-
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers,
-      redirect: "follow",
-      signal: AbortSignal.timeout(20000),
-    });
-    const rt = Date.now() - start;
-    const html = await res.text();
-    const ok = res.status >= 200 && res.status < 400;
-    return { statusCode: res.status, responseTime: rt, success: ok, errorMessage: ok ? null : `HTTP ${res.status}`, html };
-  } catch (err) {
-    const rt = Date.now() - start;
-    const msg = err instanceof Error ? err.message : String(err);
-    return { statusCode: null, responseTime: rt, success: false, errorMessage: msg, html: "" };
+  if (!device.type.includes("Mobile") && device.browser === "Chrome") {
+    headers["Sec-Ch-Ua"] = '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"';
+    headers["Sec-Ch-Ua-Mobile"] = "?0";
+    headers["Sec-Ch-Ua-Platform"] = '"Windows"';
+  } else if (!device.type.includes("Mobile") && device.browser === "Edge") {
+    headers["Sec-Ch-Ua"] = '"Microsoft Edge";v="124", "Chromium";v="124", "Not-A.Brand";v="99"';
+    headers["Sec-Ch-Ua-Mobile"] = "?0";
+    headers["Sec-Ch-Ua-Platform"] = '"Windows"';
   }
+
+  if (Math.random() > 0.7) headers["DNT"] = "1";
+
+  return new Promise((resolve) => {
+    function doRequest(currentUrl: string, redirectsLeft: number) {
+      let parsed: URL;
+      try {
+        parsed = new URL(currentUrl);
+      } catch {
+        resolve({ statusCode: null, responseTime: Date.now() - start, success: false, errorMessage: "Invalid URL", html: "" });
+        return;
+      }
+
+      const isHttps = parsed.protocol === "https:";
+      const mod = isHttps ? https : http;
+      const port = parsed.port ? parseInt(parsed.port) : (isHttps ? 443 : 80);
+
+      const options: https.RequestOptions = {
+        hostname: parsed.hostname,
+        port,
+        path: parsed.pathname + parsed.search,
+        method: "GET",
+        headers,
+        timeout: 25000,
+        // Key fix: allow self-signed and expired certs
+        rejectUnauthorized: false,
+        // Allow older TLS versions some sites still use
+        minVersion: "TLSv1" as "TLSv1",
+      };
+
+      const req = mod.request(options, (res) => {
+        const statusCode = res.statusCode ?? 0;
+
+        // Follow redirects
+        if ((statusCode === 301 || statusCode === 302 || statusCode === 303 || statusCode === 307 || statusCode === 308)
+          && res.headers.location && redirectsLeft > 0) {
+          req.destroy();
+          const redirectUrl = new URL(res.headers.location, currentUrl).toString();
+          doRequest(redirectUrl, redirectsLeft - 1);
+          return;
+        }
+
+        // Decompress response
+        const chunks: Buffer[] = [];
+        let stream: NodeJS.ReadableStream = res;
+
+        const encoding = res.headers["content-encoding"] ?? "";
+        try {
+          if (encoding === "gzip") {
+            stream = res.pipe(zlib.createGunzip());
+          } else if (encoding === "deflate") {
+            stream = res.pipe(zlib.createInflate());
+          } else if (encoding === "br") {
+            stream = res.pipe(zlib.createBrotliDecompress());
+          }
+        } catch {
+          stream = res;
+        }
+
+        stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+        stream.on("end", () => {
+          const rt = Date.now() - start;
+          const html = Buffer.concat(chunks).toString("utf8");
+          const ok = statusCode >= 200 && statusCode < 400;
+          resolve({ statusCode, responseTime: rt, success: ok, errorMessage: ok ? null : `HTTP ${statusCode}`, html });
+        });
+        stream.on("error", (err) => {
+          resolve({ statusCode, responseTime: Date.now() - start, success: false, errorMessage: err.message, html: "" });
+        });
+      });
+
+      req.on("timeout", () => {
+        req.destroy();
+        resolve({ statusCode: null, responseTime: Date.now() - start, success: false, errorMessage: "Request timed out after 25s", html: "" });
+      });
+
+      req.on("error", (err) => {
+        const msg = err.message ?? String(err);
+        // Don't fail on certificate errors — treat as partial success for traffic counting
+        if (msg.includes("CERT") || msg.includes("certificate") || msg.includes("SSL") || msg.includes("TLS")) {
+          resolve({ statusCode: null, responseTime: Date.now() - start, success: false, errorMessage: `SSL: ${msg}`, html: "" });
+        } else {
+          resolve({ statusCode: null, responseTime: Date.now() - start, success: false, errorMessage: msg, html: "" });
+        }
+      });
+
+      req.end();
+    }
+
+    doRequest(url, maxRedirects);
+  });
 }
 
 // ── State ────────────────────────────────────────────────────────────────────
@@ -219,7 +300,17 @@ export async function startBotSession(params: {
   sessionCount++;
 
   const host = new URL(params.targetUrl).hostname.replace(/^www\./, "");
-  const defaultKeywords = [host, `${host} review`, `visit ${host}`, host.split(".")[0]];
+  const baseName = host.split(".")[0];
+  const defaultKeywords = [
+    host,
+    `${host} review`,
+    `${host} website`,
+    baseName,
+    `${baseName} online`,
+    `${baseName} site`,
+    `visit ${host}`,
+    `${baseName} service`,
+  ];
 
   const session: BotSession = {
     id: `session-${Date.now()}`,
@@ -252,19 +343,24 @@ async function runLoop(s: BotSession): Promise<void> {
   let internalLinks: string[] = [];
   try {
     const probe = await fetchPage(s.targetUrl, "https://www.google.com/", pickDevice());
-    internalLinks = extractInternalLinks(probe.html, s.targetUrl);
-    logger.info({ found: internalLinks.length }, "Internal links discovered");
-  } catch { /* use just homepage */ }
+    if (probe.html) {
+      internalLinks = extractInternalLinks(probe.html, s.targetUrl);
+      logger.info({ found: internalLinks.length }, "Internal links discovered");
+    } else {
+      logger.warn({ err: probe.errorMessage }, "Could not probe homepage, will visit landing page only");
+    }
+  } catch (e) {
+    logger.warn({ err: e }, "Probe failed");
+  }
 
   let visitNum = 0;
 
   while (visitNum < s.totalVisits && !stopFlag) {
-    // Each iteration = one full human "session" (1-4 pages per session)
     const device = pickDevice();
     const keyword = rand(s.keywords);
 
     // Pick traffic mode
-    const modeChoices: BotMode[] = ["google", "bing", "social", "google", "google", "mixed"];
+    const modeChoices: BotMode[] = ["google", "google", "google", "bing", "social", "mixed"];
     const activeMode = s.mode === "mixed" ? rand(modeChoices) : s.mode;
 
     let referrer: string;
@@ -280,8 +376,13 @@ async function runLoop(s: BotSession): Promise<void> {
       referrer = sr.url;
       source = sr.name;
     } else {
-      referrer = buildDDGReferrer(keyword);
-      source = "DuckDuckGo";
+      // mixed picks from all
+      const r = Math.random();
+      if (r < 0.4) { referrer = buildGoogleReferrer(keyword); source = "Google Search"; }
+      else if (r < 0.6) { referrer = buildBingReferrer(keyword); source = "Bing Search"; }
+      else if (r < 0.75) { referrer = buildYahooReferrer(keyword); source = "Yahoo Search"; }
+      else if (r < 0.85) { referrer = buildDDGReferrer(keyword); source = "DuckDuckGo"; }
+      else { const sr = rand(SOCIAL_REFERRERS); referrer = sr.url; source = sr.name; }
     }
 
     // === LANDING PAGE VISIT ===
@@ -309,38 +410,40 @@ async function runLoop(s: BotSession): Promise<void> {
     s.completedVisits = visitNum;
     landingResult.success ? s.successfulVisits++ : s.failedVisits++;
 
-    logger.info({ visit: visitNum, source, status: landingResult.statusCode, rt: landingResult.responseTime }, "Visit complete");
+    logger.info({ visit: visitNum, source, status: landingResult.statusCode, rt: landingResult.responseTime, success: landingResult.success }, "Visit complete");
 
     if (!landingResult.success || stopFlag) {
-      // On failure, back off longer before next attempt
-      await sleep(gaussianRand(s.delayMax, s.delayMax * 2.5));
+      // On failure, try shorter backoff to keep momentum
+      await sleep(gaussianRand(s.delayMin * 0.5, s.delayMax));
       continue;
     }
 
     // Update internal links from this page's HTML
-    const pageLinks = extractInternalLinks(landingResult.html, s.targetUrl);
-    if (pageLinks.length > 0) internalLinks = [...new Set([...internalLinks, ...pageLinks])];
+    if (landingResult.html) {
+      const pageLinks = extractInternalLinks(landingResult.html, s.targetUrl);
+      if (pageLinks.length > 0) internalLinks = [...new Set([...internalLinks, ...pageLinks])];
+    }
 
     // === HUMAN READING TIME on landing page ===
-    const readPause = readingTime("landing");
+    const readPause = readingTime(s.delayMin);
     logger.info({ ms: Math.round(readPause), page: "landing" }, "Reading...");
     await sleep(readPause);
 
-    // === INTERNAL PAGE VISITS (1-3 subpages, like a real user clicking around) ===
+    // === INTERNAL PAGE VISITS (click-through simulation) ===
     if (internalLinks.length > 0 && !stopFlag) {
-      // Real humans visit 1-3 more pages, not always all of them
-      const subpageCount = Math.random() < 0.3 ? 0   // 30% bounce after landing
-        : Math.random() < 0.5 ? 1   // 35% visit 1 more page
-          : Math.random() < 0.7 ? 2   // 21% visit 2 more pages
-            : 3;                         // 14% visit 3 more pages
+      const r = Math.random();
+      const subpageCount = r < 0.25 ? 0   // 25% bounce
+        : r < 0.55 ? 1   // 30% visit 1 more page
+        : r < 0.80 ? 2   // 25% visit 2 more pages
+        : 3;               // 20% visit 3 more pages
 
       const shuffled = [...internalLinks].sort(() => Math.random() - 0.5).slice(0, subpageCount);
 
       for (const subUrl of shuffled) {
         if (visitNum >= s.totalVisits || stopFlag) break;
 
-        // Small pause before clicking a link (human thinks, moves mouse)
-        await sleep(gaussianRand(800, 3000));
+        // Think/move mouse pause before clicking
+        await sleep(gaussianRand(1000, 4000));
 
         visitNum++;
         const subResult = await fetchPage(subUrl, s.targetUrl, device, true);
@@ -364,18 +467,16 @@ async function runLoop(s: BotSession): Promise<void> {
         s.completedVisits = visitNum;
         subResult.success ? s.successfulVisits++ : s.failedVisits++;
 
-        logger.info({ visit: visitNum, url: subUrl, status: subResult.statusCode }, "Subpage visit");
+        logger.info({ visit: visitNum, url: subUrl, status: subResult.statusCode, success: subResult.success }, "Subpage visit");
 
         if (!subResult.success) break;
 
-        // Reading time on subpage
-        await sleep(readingTime(Math.random() > 0.5 ? "article" : "quick"));
+        await sleep(readingTime(s.delayMin));
       }
     }
 
-    // === INTER-SESSION DELAY (time between different users) ===
+    // === INTER-SESSION DELAY ===
     if (visitNum < s.totalVisits && !stopFlag) {
-      // Gaussian delay between sessions — more natural than pure random
       const sessionGap = gaussianRand(s.delayMin, s.delayMax);
       logger.info({ ms: Math.round(sessionGap) }, "Next session in...");
       await sleep(sessionGap);
@@ -385,6 +486,7 @@ async function runLoop(s: BotSession): Promise<void> {
   if (!stopFlag) {
     s.status = "completed";
     s.stoppedAt = new Date().toISOString();
+    logger.info({ id: s.id, successful: s.successfulVisits, failed: s.failedVisits }, "Bot completed");
   } else if (s.status === "running") {
     s.status = "stopped";
     s.stoppedAt = new Date().toISOString();
@@ -428,14 +530,21 @@ export function getBotStats() {
   };
 }
 
-// ── Search engine ping ────────────────────────────────────────────────────────
+// ── Search engine ping + IndexNow ─────────────────────────────────────────────
 export async function pingSearchEngines(siteUrl: string) {
-  const sitemapUrl = `${siteUrl.replace(/\/$/, "")}/sitemap.xml`;
+  const clean = siteUrl.replace(/\/$/, "");
+  const sitemapUrl = `${clean}/sitemap.xml`;
+
+  // IndexNow needs a key — we use a generic public test key
+  const indexNowKey = "indexnow";
+
   const services = [
-    { name: "Google Ping", url: `https://www.google.com/ping?sitemap=${encodeURIComponent(sitemapUrl)}` },
-    { name: "Bing Ping", url: `https://www.bing.com/ping?sitemap=${encodeURIComponent(sitemapUrl)}` },
-    { name: "IndexNow (Bing)", url: `https://api.indexnow.org/indexnow?url=${encodeURIComponent(siteUrl)}&key=indexnow` },
-    { name: "Ping-O-Matic", url: `https://pingomatic.com/ping/?title=sphn&blogurl=${encodeURIComponent(siteUrl)}&rssurl=&chk_weblogscom=on&chk_blogs=on` },
+    { name: "Google Sitemap Ping", url: `https://www.google.com/ping?sitemap=${encodeURIComponent(sitemapUrl)}` },
+    { name: "Bing Sitemap Ping", url: `https://www.bing.com/ping?sitemap=${encodeURIComponent(sitemapUrl)}` },
+    { name: "IndexNow (Bing)", url: `https://api.indexnow.org/indexnow?url=${encodeURIComponent(clean)}&key=${indexNowKey}` },
+    { name: "IndexNow (Yandex)", url: `https://yandex.com/indexnow?url=${encodeURIComponent(clean)}&key=${indexNowKey}` },
+    { name: "Ping-O-Matic", url: `https://pingomatic.com/ping/?title=site&blogurl=${encodeURIComponent(clean)}&rssurl=&chk_weblogscom=on&chk_blogs=on&chk_feedburner=on&chk_google=on` },
+    { name: "Google RPC Ping", url: `https://blogsearch.google.com/ping/RPC2` },
   ];
 
   const results = await Promise.allSettled(
@@ -444,13 +553,26 @@ export async function pingSearchEngines(siteUrl: string) {
       try {
         const res = await fetch(svc.url, {
           method: "GET",
-          headers: { "User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)" },
-          signal: AbortSignal.timeout(8000),
+          headers: {
+            "User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+            "Accept": "*/*",
+          },
+          signal: AbortSignal.timeout(10000),
           redirect: "follow",
         });
-        return { service: svc.name, success: res.status < 400, statusCode: res.status, message: `Pinged in ${Date.now() - start}ms` };
+        return {
+          service: svc.name,
+          success: res.status < 400,
+          statusCode: res.status,
+          message: `Pinged in ${Date.now() - start}ms (HTTP ${res.status})`,
+        };
       } catch (err) {
-        return { service: svc.name, success: false, statusCode: null, message: err instanceof Error ? err.message : "Failed" };
+        return {
+          service: svc.name,
+          success: false,
+          statusCode: null,
+          message: err instanceof Error ? err.message : "Failed",
+        };
       }
     })
   );
