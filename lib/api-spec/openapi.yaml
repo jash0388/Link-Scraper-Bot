@@ -3,13 +3,15 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: Traffic Bot API specification
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: bot
+    description: Traffic bot operations
 paths:
   /healthz:
     get:
@@ -24,6 +26,86 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /bot/start:
+    post:
+      operationId: startBot
+      tags: [bot]
+      summary: Start the traffic bot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartBotBody"
+      responses:
+        "200":
+          description: Bot started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BotSession"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /bot/stop:
+    post:
+      operationId: stopBot
+      tags: [bot]
+      summary: Stop the traffic bot
+      responses:
+        "200":
+          description: Bot stopped
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BotSession"
+
+  /bot/status:
+    get:
+      operationId: getBotStatus
+      tags: [bot]
+      summary: Get bot status
+      responses:
+        "200":
+          description: Current bot status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BotStatus"
+
+  /bot/history:
+    get:
+      operationId: getBotHistory
+      tags: [bot]
+      summary: Get visit history
+      responses:
+        "200":
+          description: List of bot visit logs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/VisitLog"
+
+  /bot/stats:
+    get:
+      operationId: getBotStats
+      tags: [bot]
+      summary: Get aggregate bot statistics
+      responses:
+        "200":
+          description: Aggregate statistics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BotStats"
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +116,139 @@ components:
       required:
         - status
 
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+
+    StartBotBody:
+      type: object
+      properties:
+        targetUrl:
+          type: string
+          description: The URL to visit
+        totalVisits:
+          type: integer
+          description: Total number of visits to make
+        delayMin:
+          type: integer
+          description: Minimum delay between visits in milliseconds
+        delayMax:
+          type: integer
+          description: Maximum delay between visits in milliseconds
+      required:
+        - targetUrl
+        - totalVisits
+        - delayMin
+        - delayMax
+
+    BotSession:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [idle, running, stopped, completed]
+        targetUrl:
+          type: string
+        totalVisits:
+          type: integer
+        completedVisits:
+          type: integer
+        successfulVisits:
+          type: integer
+        failedVisits:
+          type: integer
+        startedAt:
+          type: ["string", "null"]
+        stoppedAt:
+          type: ["string", "null"]
+      required:
+        - id
+        - status
+        - targetUrl
+        - totalVisits
+        - completedVisits
+        - successfulVisits
+        - failedVisits
+        - startedAt
+        - stoppedAt
+
+    BotStatus:
+      type: object
+      properties:
+        session:
+          oneOf:
+            - $ref: "#/components/schemas/BotSession"
+            - type: "null"
+        isRunning:
+          type: boolean
+        progress:
+          type: number
+          description: Progress percentage (0-100)
+      required:
+        - session
+        - isRunning
+        - progress
+
+    VisitLog:
+      type: object
+      properties:
+        id:
+          type: integer
+        sessionId:
+          type: string
+        visitNumber:
+          type: integer
+        targetUrl:
+          type: string
+        statusCode:
+          type: ["integer", "null"]
+        success:
+          type: boolean
+        userAgent:
+          type: string
+        responseTime:
+          type: ["integer", "null"]
+        timestamp:
+          type: string
+        errorMessage:
+          type: ["string", "null"]
+      required:
+        - id
+        - sessionId
+        - visitNumber
+        - targetUrl
+        - statusCode
+        - success
+        - userAgent
+        - responseTime
+        - timestamp
+        - errorMessage
+
+    BotStats:
+      type: object
+      properties:
+        totalSessions:
+          type: integer
+        totalVisits:
+          type: integer
+        successfulVisits:
+          type: integer
+        failedVisits:
+          type: integer
+        avgResponseTime:
+          type: ["number", "null"]
+        successRate:
+          type: number
+      required:
+        - totalSessions
+        - totalVisits
+        - successfulVisits
+        - failedVisits
+        - avgResponseTime
+        - successRate
