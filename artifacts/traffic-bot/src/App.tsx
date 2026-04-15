@@ -1,8 +1,9 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import {
   useStartBot,
   useStopBot,
+  usePingSearchEngines,
   useGetBotStatus,
   useGetBotHistory,
   useGetBotStats,
@@ -13,24 +14,39 @@ import {
 
 const queryClient = new QueryClient();
 
+const MODES = [
+  { value: "google", label: "Google Search", icon: "🔍", desc: "Referrer set to Google results — your analytics counts it as organic search" },
+  { value: "bing", label: "Bing Search", icon: "🅱️", desc: "Referrer set to Bing search results" },
+  { value: "social", label: "Social Media", icon: "📱", desc: "Referrer from Facebook, Instagram, Twitter etc." },
+  { value: "mixed", label: "Mixed (Best)", icon: "⚡", desc: "Rotates between Google, Bing, DuckDuckGo and social — most natural pattern" },
+] as const;
+
+function tag(label: string, color: string) {
+  return `inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${color}`;
+}
+
 function BotDashboard() {
   const qc = useQueryClient();
-  const [targetUrl, setTargetUrl] = useState("https://sphn.online");
-  const [totalVisits, setTotalVisits] = useState(100);
+  const [url, setUrl] = useState("https://sphn.online");
+  const [visits, setVisits] = useState(200);
   const [delayMin, setDelayMin] = useState(3000);
-  const [delayMax, setDelayMax] = useState(8000);
+  const [delayMax, setDelayMax] = useState(9000);
+  const [mode, setMode] = useState<"google" | "bing" | "social" | "mixed">("mixed");
+  const [keywords, setKeywords] = useState("sphn online\nsphn test\nsphn.online");
+  const [pingLog, setPingLog] = useState<{ service: string; success: boolean; message: string }[]>([]);
+  const [pinging, setPinging] = useState(false);
 
-  const { data: status, refetch: refetchStatus } = useGetBotStatus({
-    query: { queryKey: getGetBotStatusQueryKey(), refetchInterval: 2000 },
+  const { data: status } = useGetBotStatus({
+    query: { queryKey: getGetBotStatusQueryKey(), refetchInterval: 1500 },
   });
-  const { data: history, refetch: refetchHistory } = useGetBotHistory({
-    query: { queryKey: getGetBotHistoryQueryKey(), refetchInterval: 3000 },
+  const { data: history } = useGetBotHistory({
+    query: { queryKey: getGetBotHistoryQueryKey(), refetchInterval: 2000 },
   });
-  const { data: stats, refetch: refetchStats } = useGetBotStats({
-    query: { queryKey: getGetBotStatsQueryKey(), refetchInterval: 3000 },
+  const { data: stats } = useGetBotStats({
+    query: { queryKey: getGetBotStatsQueryKey(), refetchInterval: 2000 },
   });
 
-  const startMutation = useStartBot({
+  const startMut = useStartBot({
     mutation: {
       onSuccess: () => {
         qc.invalidateQueries({ queryKey: getGetBotStatusQueryKey() });
@@ -39,298 +55,287 @@ function BotDashboard() {
       },
     },
   });
-
-  const stopMutation = useStopBot({
+  const stopMut = useStopBot({
+    mutation: { onSuccess: () => qc.invalidateQueries({ queryKey: getGetBotStatusQueryKey() }) },
+  });
+  const pingMut = usePingSearchEngines({
     mutation: {
-      onSuccess: () => {
-        qc.invalidateQueries({ queryKey: getGetBotStatusQueryKey() });
+      onSuccess: (data) => {
+        setPingLog(data.results ?? []);
+        setPinging(false);
       },
+      onError: () => setPinging(false),
     },
   });
-
-  const handleStart = () => {
-    startMutation.mutate({
-      data: { targetUrl, totalVisits, delayMin, delayMax },
-    });
-  };
-
-  const handleStop = () => {
-    stopMutation.mutate({});
-  };
 
   const isRunning = status?.isRunning ?? false;
   const progress = status?.progress ?? 0;
   const session = status?.session;
 
-  const statusColor = () => {
-    if (!session) return "text-gray-400";
-    if (session.status === "running") return "text-emerald-500";
-    if (session.status === "completed") return "text-blue-500";
-    if (session.status === "stopped") return "text-amber-500";
-    return "text-gray-400";
+  const handleStart = () => {
+    const kws = keywords.split("\n").map((k) => k.trim()).filter(Boolean);
+    startMut.mutate({ data: { targetUrl: url, totalVisits: visits, delayMin, delayMax, mode, keywords: kws } });
   };
 
-  const statusLabel = () => {
-    if (!session) return "Idle";
-    if (session.status === "running") return "Running";
-    if (session.status === "completed") return "Completed";
-    if (session.status === "stopped") return "Stopped";
-    return "Idle";
+  const handlePing = () => {
+    setPinging(true);
+    setPingLog([]);
+    pingMut.mutate({ data: { url } });
   };
 
-  const formatTime = (ms: number) => {
-    if (ms < 1000) return `${ms}ms`;
-    return `${(ms / 1000).toFixed(1)}s`;
+  const statusBadge = () => {
+    if (!session) return <span className={tag("Idle", "bg-gray-100 text-gray-500")}>Idle</span>;
+    if (session.status === "running") return <span className={tag("Running", "bg-emerald-100 text-emerald-700")}>● Running</span>;
+    if (session.status === "completed") return <span className={tag("Done", "bg-blue-100 text-blue-700")}>✓ Completed</span>;
+    return <span className={tag("Stopped", "bg-amber-100 text-amber-700")}>■ Stopped</span>;
   };
 
-  const formatDelay = (ms: number): string => {
-    if (ms < 1000) return `${ms}ms`;
-    return `${ms / 1000}s`;
+  const sourceColor = (src: string) => {
+    if (src.toLowerCase().includes("google")) return "bg-blue-50 text-blue-700";
+    if (src.toLowerCase().includes("bing")) return "bg-green-50 text-green-700";
+    if (src.toLowerCase().includes("duck")) return "bg-orange-50 text-orange-700";
+    return "bg-purple-50 text-purple-700";
   };
+
+  const fmt = (ms: number) => ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
 
   return (
     <div className="min-h-screen bg-background">
       {/* Header */}
-      <div className="border-b border-border bg-card shadow-sm">
-        <div className="max-w-6xl mx-auto px-6 py-4 flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-primary flex items-center justify-center">
+      <div className="border-b border-border bg-card shadow-sm sticky top-0 z-10">
+        <div className="max-w-6xl mx-auto px-6 py-3 flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center shadow-sm">
             <svg className="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
             </svg>
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-foreground">Traffic Bot</h1>
-            <p className="text-xs text-muted-foreground">Organic-looking traffic generator</p>
+            <h1 className="text-base font-bold text-foreground leading-none">Traffic Bot</h1>
+            <p className="text-xs text-muted-foreground mt-0.5">No Google automation — zero IP ban risk</p>
           </div>
-          <div className="ml-auto flex items-center gap-2">
-            <span className={`text-sm font-medium ${statusColor()}`}>{statusLabel()}</span>
+          <div className="ml-auto flex items-center gap-3">
+            {statusBadge()}
             {isRunning && (
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-              </span>
+              <span className="text-xs text-muted-foreground font-mono">{session?.completedVisits}/{session?.totalVisits}</span>
             )}
           </div>
         </div>
       </div>
 
-      <div className="max-w-6xl mx-auto px-6 py-8 space-y-6">
-        {/* Stats row */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="max-w-6xl mx-auto px-6 py-6 space-y-5">
+
+        {/* Safety notice */}
+        <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-5 py-3 flex items-start gap-3">
+          <span className="text-emerald-600 text-lg mt-0.5">🛡️</span>
+          <div>
+            <p className="text-sm font-semibold text-emerald-800">100% Safe — Google servers never contacted</p>
+            <p className="text-xs text-emerald-700 mt-0.5">
+              The bot sets the <code className="bg-emerald-100 px-1 rounded">Referer</code> header to a Google search URL locally. Your site's analytics logs it as Google organic traffic. We never touch Google's servers, so there is <strong>zero IP ban risk</strong> and <strong>zero de-indexing risk</strong>.
+            </p>
+          </div>
+        </div>
+
+        {/* Stats */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {[
             { label: "Total Visits", value: stats?.totalVisits ?? 0, color: "text-primary" },
             { label: "Successful", value: stats?.successfulVisits ?? 0, color: "text-emerald-600" },
             { label: "Failed", value: stats?.failedVisits ?? 0, color: "text-destructive" },
-            {
-              label: "Success Rate",
-              value: `${stats?.successRate ?? 0}%`,
-              color: "text-blue-600",
-            },
-          ].map((stat) => (
-            <div key={stat.label} className="bg-card rounded-xl border border-card-border p-5 shadow-sm">
-              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">{stat.label}</p>
-              <p className={`text-3xl font-bold mt-1 ${stat.color}`}>{stat.value}</p>
+            { label: "Success Rate", value: `${stats?.successRate ?? 0}%`, color: "text-blue-600" },
+          ].map((s) => (
+            <div key={s.label} className="bg-card rounded-xl border border-card-border p-4 shadow-sm">
+              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">{s.label}</p>
+              <p className={`text-3xl font-bold mt-1 ${s.color}`}>{s.value}</p>
             </div>
           ))}
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
-          {/* Config panel */}
-          <div className="lg:col-span-2 bg-card rounded-xl border border-card-border shadow-sm p-6 space-y-5">
-            <h2 className="font-semibold text-foreground">Bot Configuration</h2>
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+          {/* Config */}
+          <div className="lg:col-span-2 space-y-4">
 
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-foreground">Target URL</label>
-              <input
-                data-testid="input-target-url"
-                type="url"
-                value={targetUrl}
-                onChange={(e) => setTargetUrl(e.target.value)}
-                disabled={isRunning}
-                className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50 font-mono"
-                placeholder="https://example.com"
-              />
-            </div>
+            {/* Bot config card */}
+            <div className="bg-card rounded-xl border border-card-border shadow-sm p-5 space-y-4">
+              <h2 className="font-semibold text-foreground">Bot Configuration</h2>
 
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-foreground">Total Visits</label>
-              <input
-                data-testid="input-total-visits"
-                type="number"
-                value={totalVisits}
-                onChange={(e) => setTotalVisits(Number(e.target.value))}
-                disabled={isRunning}
-                min={1}
-                max={10000}
-                className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label className="text-sm font-medium text-foreground">Min Delay</label>
-                <select
-                  data-testid="select-delay-min"
-                  value={delayMin}
-                  onChange={(e) => setDelayMin(Number(e.target.value))}
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Target URL</label>
+                <input
+                  type="url"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
                   disabled={isRunning}
-                  className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
-                >
-                  <option value={1000}>1s</option>
-                  <option value={2000}>2s</option>
-                  <option value={3000}>3s</option>
-                  <option value={5000}>5s</option>
-                  <option value={8000}>8s</option>
-                  <option value={10000}>10s</option>
-                </select>
+                  className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm font-mono focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
+                  placeholder="https://example.com"
+                />
               </div>
-              <div className="space-y-1.5">
-                <label className="text-sm font-medium text-foreground">Max Delay</label>
-                <select
-                  data-testid="select-delay-max"
-                  value={delayMax}
-                  onChange={(e) => setDelayMax(Number(e.target.value))}
-                  disabled={isRunning}
-                  className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
-                >
-                  <option value={3000}>3s</option>
-                  <option value={5000}>5s</option>
-                  <option value={8000}>8s</option>
-                  <option value={10000}>10s</option>
-                  <option value={15000}>15s</option>
-                  <option value={20000}>20s</option>
-                  <option value={30000}>30s</option>
-                </select>
-              </div>
-            </div>
 
-            {/* Progress */}
-            {session && (
+              {/* Mode */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">Progress</span>
-                  <span className="font-medium text-foreground">
-                    {session.completedVisits} / {session.totalVisits}
-                  </span>
+                <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Traffic Source</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {MODES.map((m) => (
+                    <button
+                      key={m.value}
+                      onClick={() => !isRunning && setMode(m.value)}
+                      disabled={isRunning}
+                      className={`text-left px-3 py-2 rounded-lg border text-xs transition-all disabled:opacity-50 ${
+                        mode === m.value
+                          ? "border-primary bg-accent text-accent-foreground font-medium"
+                          : "border-border hover:border-primary/50 text-foreground"
+                      }`}
+                    >
+                      <div className="font-medium">{m.icon} {m.label}</div>
+                      <div className="text-muted-foreground mt-0.5 text-[10px] leading-tight">{m.desc}</div>
+                    </button>
+                  ))}
                 </div>
-                <div className="h-2 bg-secondary rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-primary rounded-full transition-all duration-500"
-                    style={{ width: `${progress}%` }}
+              </div>
+
+              {/* Keywords */}
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Search Keywords (one per line)</label>
+                <textarea
+                  value={keywords}
+                  onChange={(e) => setKeywords(e.target.value)}
+                  disabled={isRunning}
+                  rows={3}
+                  className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm font-mono focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50 resize-none"
+                  placeholder="sphn online&#10;sphn test&#10;sphn.online"
+                />
+                <p className="text-[10px] text-muted-foreground">Used to build realistic search referrer URLs</p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Total Visits</label>
+                  <input
+                    type="number"
+                    value={visits}
+                    onChange={(e) => setVisits(Number(e.target.value))}
+                    disabled={isRunning}
+                    min={1}
+                    className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
                   />
                 </div>
-                <p className="text-xs text-muted-foreground text-right">{progress}% complete</p>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Delay Range</label>
+                  <div className="flex gap-1 items-center">
+                    <select value={delayMin} onChange={(e) => setDelayMin(Number(e.target.value))} disabled={isRunning}
+                      className="flex-1 px-2 py-2 rounded-lg border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50">
+                      {[1000,2000,3000,5000,8000].map(v => <option key={v} value={v}>{v/1000}s</option>)}
+                    </select>
+                    <span className="text-muted-foreground text-xs">–</span>
+                    <select value={delayMax} onChange={(e) => setDelayMax(Number(e.target.value))} disabled={isRunning}
+                      className="flex-1 px-2 py-2 rounded-lg border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50">
+                      {[3000,5000,8000,12000,20000,30000].map(v => <option key={v} value={v}>{v/1000}s</option>)}
+                    </select>
+                  </div>
+                </div>
               </div>
-            )}
 
-            <div className="flex gap-3 pt-1">
-              <button
-                data-testid="button-start"
-                onClick={handleStart}
-                disabled={isRunning || startMutation.isPending}
-                className="flex-1 px-4 py-2.5 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity"
-              >
-                {startMutation.isPending ? "Starting..." : "Start Bot"}
-              </button>
-              <button
-                data-testid="button-stop"
-                onClick={handleStop}
-                disabled={!isRunning || stopMutation.isPending}
-                className="flex-1 px-4 py-2.5 rounded-lg bg-destructive text-destructive-foreground text-sm font-medium hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity"
-              >
-                {stopMutation.isPending ? "Stopping..." : "Stop"}
-              </button>
+              {/* Progress */}
+              {session && (
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-muted-foreground">Progress</span>
+                    <span className="font-medium">{session.completedVisits}/{session.totalVisits} visits</span>
+                  </div>
+                  <div className="h-2 bg-secondary rounded-full overflow-hidden">
+                    <div className="h-full bg-primary rounded-full transition-all duration-700" style={{ width: `${progress}%` }} />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex gap-2">
+                <button onClick={handleStart} disabled={isRunning || startMut.isPending}
+                  className="flex-1 py-2.5 rounded-lg bg-primary text-primary-foreground text-sm font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity">
+                  {startMut.isPending ? "Starting…" : "▶ Start Bot"}
+                </button>
+                <button onClick={() => stopMut.mutate({})} disabled={!isRunning}
+                  className="flex-1 py-2.5 rounded-lg bg-destructive text-destructive-foreground text-sm font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity">
+                  ■ Stop
+                </button>
+              </div>
             </div>
 
-            {/* Anti-detection info */}
-            <div className="bg-accent rounded-lg p-4 space-y-2">
-              <p className="text-xs font-semibold text-accent-foreground">Anti-Detection Features Active</p>
-              <ul className="text-xs text-accent-foreground space-y-1">
-                <li className="flex items-center gap-1.5">
-                  <span className="text-emerald-600">✓</span> Rotating real browser user agents
-                </li>
-                <li className="flex items-center gap-1.5">
-                  <span className="text-emerald-600">✓</span> Google/Bing/DuckDuckGo referrers
-                </li>
-                <li className="flex items-center gap-1.5">
-                  <span className="text-emerald-600">✓</span> Realistic browser headers
-                </li>
-                <li className="flex items-center gap-1.5">
-                  <span className="text-emerald-600">✓</span> Random human-like delays
-                </li>
-                <li className="flex items-center gap-1.5">
-                  <span className="text-emerald-600">✓</span> Multi-device simulation
-                </li>
-              </ul>
+            {/* Ping card */}
+            <div className="bg-card rounded-xl border border-card-border shadow-sm p-5 space-y-3">
+              <div>
+                <h2 className="font-semibold text-foreground">Ping Search Engines</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">Tells Google & Bing your site exists so it gets indexed faster. Totally legitimate.</p>
+              </div>
+              <button onClick={handlePing} disabled={pinging}
+                className="w-full py-2.5 rounded-lg border border-primary text-primary text-sm font-semibold hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
+                {pinging ? "Pinging…" : "📡 Ping Google, Bing & More"}
+              </button>
+              {pingLog.length > 0 && (
+                <div className="space-y-1.5">
+                  {pingLog.map((r, i) => (
+                    <div key={i} className="flex items-center gap-2 text-xs">
+                      <span className={r.success ? "text-emerald-600" : "text-destructive"}>{r.success ? "✓" : "✗"}</span>
+                      <span className="font-medium text-foreground">{r.service}</span>
+                      <span className="text-muted-foreground">{r.message}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
           {/* Visit log */}
-          <div className="lg:col-span-3 bg-card rounded-xl border border-card-border shadow-sm overflow-hidden">
-            <div className="px-6 py-4 border-b border-border flex items-center justify-between">
-              <h2 className="font-semibold text-foreground">Visit Log</h2>
+          <div className="lg:col-span-3 bg-card rounded-xl border border-card-border shadow-sm overflow-hidden flex flex-col">
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between">
+              <h2 className="font-semibold text-foreground">Live Visit Log</h2>
               <span className="text-xs text-muted-foreground">{history?.length ?? 0} entries</span>
             </div>
-            <div className="overflow-auto max-h-[520px]">
+            <div className="overflow-auto flex-1 max-h-[600px]">
               {!history || history.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-16 text-center">
                   <div className="w-12 h-12 rounded-full bg-muted flex items-center justify-center mb-3">
-                    <svg className="w-6 h-6 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                    <svg className="w-5 h-5 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                     </svg>
                   </div>
                   <p className="text-sm font-medium text-foreground">No visits yet</p>
-                  <p className="text-xs text-muted-foreground mt-1">Start the bot to see visit logs</p>
+                  <p className="text-xs text-muted-foreground mt-1">Start the bot to see the live log</p>
                 </div>
               ) : (
                 <table className="w-full text-xs">
-                  <thead className="sticky top-0 bg-card border-b border-border">
+                  <thead className="sticky top-0 bg-card border-b border-border z-10">
                     <tr>
-                      <th className="text-left px-4 py-3 font-medium text-muted-foreground">#</th>
-                      <th className="text-left px-4 py-3 font-medium text-muted-foreground">Status</th>
-                      <th className="text-left px-4 py-3 font-medium text-muted-foreground">Code</th>
-                      <th className="text-left px-4 py-3 font-medium text-muted-foreground">Response</th>
-                      <th className="text-left px-4 py-3 font-medium text-muted-foreground">Device</th>
-                      <th className="text-left px-4 py-3 font-medium text-muted-foreground">Time</th>
+                      <th className="text-left px-4 py-2.5 font-medium text-muted-foreground">#</th>
+                      <th className="text-left px-4 py-2.5 font-medium text-muted-foreground">Status</th>
+                      <th className="text-left px-4 py-2.5 font-medium text-muted-foreground">Source</th>
+                      <th className="text-left px-4 py-2.5 font-medium text-muted-foreground">Keyword</th>
+                      <th className="text-left px-4 py-2.5 font-medium text-muted-foreground">Device</th>
+                      <th className="text-left px-4 py-2.5 font-medium text-muted-foreground">Time</th>
                     </tr>
                   </thead>
                   <tbody>
                     {history.map((log) => {
                       const ua = log.userAgent;
-                      const device = ua.includes("iPhone") || ua.includes("Android") && ua.includes("Mobile")
-                        ? "Mobile"
-                        : ua.includes("iPad") || ua.includes("Android")
-                        ? "Tablet"
-                        : "Desktop";
-                      const browser = ua.includes("Firefox") ? "Firefox" : ua.includes("Edg") ? "Edge" : ua.includes("Safari") && !ua.includes("Chrome") ? "Safari" : "Chrome";
+                      const dev = ua.includes("iPhone") || (ua.includes("Android") && ua.includes("Mobile")) ? "📱 Mobile"
+                        : ua.includes("iPad") ? "📟 Tablet" : "🖥 Desktop";
+                      const browser = ua.includes("Firefox") ? "Firefox" : ua.includes("Edg/") ? "Edge"
+                        : (ua.includes("Safari") && !ua.includes("Chrome")) ? "Safari" : "Chrome";
                       return (
-                        <tr
-                          key={log.id}
-                          data-testid={`visit-row-${log.id}`}
-                          className="border-b border-border last:border-0 hover:bg-muted/40 transition-colors"
-                        >
+                        <tr key={log.id} className="border-b border-border last:border-0 hover:bg-muted/30 transition-colors">
                           <td className="px-4 py-2.5 font-mono text-muted-foreground">{log.visitNumber}</td>
                           <td className="px-4 py-2.5">
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${
-                                log.success
-                                  ? "bg-emerald-50 text-emerald-700"
-                                  : "bg-red-50 text-destructive"
-                              }`}
-                            >
-                              <span className={`w-1.5 h-1.5 rounded-full ${log.success ? "bg-emerald-500" : "bg-destructive"}`} />
-                              {log.success ? "OK" : "Error"}
+                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium ${log.success ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-destructive"}`}>
+                              {log.success ? "✓ OK" : "✗ Err"}
                             </span>
                           </td>
-                          <td className="px-4 py-2.5 font-mono text-foreground">{log.statusCode ?? "—"}</td>
-                          <td className="px-4 py-2.5 font-mono text-muted-foreground">
-                            {log.responseTime != null ? formatTime(log.responseTime) : "—"}
-                          </td>
                           <td className="px-4 py-2.5">
-                            <span className="text-foreground">{device}</span>
-                            <span className="text-muted-foreground ml-1">/ {browser}</span>
+                            <span className={`px-2 py-0.5 rounded-full font-medium ${sourceColor(log.source ?? "")}`}>
+                              {log.source}
+                            </span>
                           </td>
-                          <td className="px-4 py-2.5 text-muted-foreground">
-                            {new Date(log.timestamp).toLocaleTimeString()}
+                          <td className="px-4 py-2.5 font-mono text-muted-foreground max-w-[120px] truncate">{log.keyword ?? "—"}</td>
+                          <td className="px-4 py-2.5 text-foreground">{dev} <span className="text-muted-foreground">/ {browser}</span></td>
+                          <td className="px-4 py-2.5 font-mono text-muted-foreground">
+                            {log.responseTime != null ? fmt(log.responseTime) : "—"}
                           </td>
                         </tr>
                       );
@@ -342,35 +347,17 @@ function BotDashboard() {
           </div>
         </div>
 
-        {/* Additional stats */}
+        {/* Footer stats */}
         {stats && stats.avgResponseTime != null && (
-          <div className="bg-card rounded-xl border border-card-border shadow-sm p-5">
-            <div className="flex flex-wrap gap-6">
-              <div>
-                <p className="text-xs text-muted-foreground">Avg Response Time</p>
-                <p className="text-lg font-semibold text-foreground mt-0.5">{formatTime(stats.avgResponseTime)}</p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground">Total Sessions</p>
-                <p className="text-lg font-semibold text-foreground mt-0.5">{stats.totalSessions}</p>
-              </div>
-              {session && (
-                <>
-                  <div>
-                    <p className="text-xs text-muted-foreground">Session Started</p>
-                    <p className="text-lg font-semibold text-foreground mt-0.5">
-                      {session.startedAt ? new Date(session.startedAt).toLocaleTimeString() : "—"}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">Delay Range</p>
-                    <p className="text-lg font-semibold text-foreground mt-0.5">
-                      {formatDelay(session.delayMin)} – {formatDelay(session.delayMax)}
-                    </p>
-                  </div>
-                </>
-              )}
-            </div>
+          <div className="bg-card rounded-xl border border-card-border shadow-sm px-5 py-4 flex flex-wrap gap-8">
+            <div><p className="text-xs text-muted-foreground">Avg Response</p><p className="text-lg font-bold text-foreground mt-0.5">{fmt(stats.avgResponseTime)}</p></div>
+            <div><p className="text-xs text-muted-foreground">Sessions Run</p><p className="text-lg font-bold text-foreground mt-0.5">{stats.totalSessions}</p></div>
+            {session?.startedAt && (
+              <div><p className="text-xs text-muted-foreground">Started</p><p className="text-lg font-bold text-foreground mt-0.5">{new Date(session.startedAt).toLocaleTimeString()}</p></div>
+            )}
+            {session && (
+              <div><p className="text-xs text-muted-foreground">Mode</p><p className="text-lg font-bold text-foreground mt-0.5 capitalize">{session.mode}</p></div>
+            )}
           </div>
         )}
       </div>

@@ -20,4 +20,8 @@ export interface VisitLog {
   timestamp: string;
   /** @nullable */
   errorMessage: string | null;
+  mode: string;
+  /** @nullable */
+  keyword: string | null;
+  source: string;
 }

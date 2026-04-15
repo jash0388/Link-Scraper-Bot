@@ -15,6 +15,7 @@ export interface BotSession {
   completedVisits: number;
   successfulVisits: number;
   failedVisits: number;
+  mode: string;
   /** @nullable */
   startedAt: string | null;
   /** @nullable */

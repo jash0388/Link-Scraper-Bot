@@ -8,9 +8,7 @@ servers:
     description: Base API path
 tags:
   - name: health
-    description: Health operations
   - name: bot
-    description: Traffic bot operations
 paths:
   /healthz:
     get:
@@ -104,6 +102,25 @@ paths:
               schema:
                 $ref: "#/components/schemas/BotStats"
 
+  /bot/ping:
+    post:
+      operationId: pingSearchEngines
+      tags: [bot]
+      summary: Ping Google, Bing and backlink services to index the site
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PingBody"
+      responses:
+        "200":
+          description: Ping results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PingResults"
+
 components:
   schemas:
     HealthStatus:
@@ -133,11 +150,19 @@ components:
           type: integer
         delayMax:
           type: integer
+        mode:
+          type: string
+          enum: [direct, google, bing, mixed]
+        keywords:
+          type: array
+          items:
+            type: string
       required:
         - targetUrl
         - totalVisits
         - delayMin
         - delayMax
+        - mode
 
     BotSession:
       type: object
@@ -157,6 +182,8 @@ components:
           type: integer
         failedVisits:
           type: integer
+        mode:
+          type: string
         startedAt:
           type: ["string", "null"]
         stoppedAt:
@@ -169,6 +196,7 @@ components:
         - completedVisits
         - successfulVisits
         - failedVisits
+        - mode
         - startedAt
         - stoppedAt
 
@@ -211,6 +239,12 @@ components:
           type: string
         errorMessage:
           type: ["string", "null"]
+        mode:
+          type: string
+        keyword:
+          type: ["string", "null"]
+        source:
+          type: string
       required:
         - id
         - sessionId
@@ -222,6 +256,9 @@ components:
         - responseTime
         - timestamp
         - errorMessage
+        - mode
+        - keyword
+        - source
 
     BotStats:
       type: object
@@ -245,3 +282,44 @@ components:
         - failedVisits
         - avgResponseTime
         - successRate
+
+    PingBody:
+      type: object
+      properties:
+        url:
+          type: string
+      required:
+        - url
+
+    PingResult:
+      type: object
+      properties:
+        service:
+          type: string
+        success:
+          type: boolean
+        statusCode:
+          type: ["integer", "null"]
+        message:
+          type: string
+      required:
+        - service
+        - success
+        - statusCode
+        - message
+
+    PingResults:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/PingResult"
+        successCount:
+          type: integer
+        totalCount:
+          type: integer
+      required:
+        - results
+        - successCount
+        - totalCount

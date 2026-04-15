@@ -6,6 +6,8 @@ import {
   GetBotStatusResponse,
   GetBotHistoryResponse,
   GetBotStatsResponse,
+  PingSearchEnginesBody,
+  PingSearchEnginesResponse,
 } from "@workspace/api-zod";
 import {
   startBotSession,
@@ -13,6 +15,7 @@ import {
   getBotStatus,
   getVisitHistory,
   getBotStats,
+  pingSearchEngines,
 } from "../lib/botEngine";
 
 const router: IRouter = Router();
@@ -23,40 +26,40 @@ router.post("/bot/start", async (req, res): Promise<void> => {
     res.status(400).json({ error: parsed.error.message });
     return;
   }
-
   try {
-    const session = await startBotSession(parsed.data);
+    const session = await startBotSession(parsed.data as Parameters<typeof startBotSession>[0]);
     res.json(StartBotResponse.parse(session));
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(400).json({ error: message });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ error: msg });
   }
 });
 
 router.post("/bot/stop", async (_req, res): Promise<void> => {
-  const session = stopBotSession();
-  res.json(StopBotResponse.parse(session));
+  res.json(StopBotResponse.parse(stopBotSession()));
 });
 
 router.get("/bot/status", async (_req, res): Promise<void> => {
-  const status = getBotStatus();
-  res.json(
-    GetBotStatusResponse.parse({
-      session: status.session,
-      isRunning: status.isRunning,
-      progress: status.progress,
-    })
-  );
+  const s = getBotStatus();
+  res.json(GetBotStatusResponse.parse({ session: s.session, isRunning: s.isRunning, progress: s.progress }));
 });
 
 router.get("/bot/history", async (_req, res): Promise<void> => {
-  const history = getVisitHistory();
-  res.json(GetBotHistoryResponse.parse(history));
+  res.json(GetBotHistoryResponse.parse(getVisitHistory()));
 });
 
 router.get("/bot/stats", async (_req, res): Promise<void> => {
-  const stats = getBotStats();
-  res.json(GetBotStatsResponse.parse(stats));
+  res.json(GetBotStatsResponse.parse(getBotStats()));
+});
+
+router.post("/bot/ping", async (req, res): Promise<void> => {
+  const parsed = PingSearchEnginesBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+  const result = await pingSearchEngines(parsed.data.url);
+  res.json(PingSearchEnginesResponse.parse(result));
 });
 
 export default router;

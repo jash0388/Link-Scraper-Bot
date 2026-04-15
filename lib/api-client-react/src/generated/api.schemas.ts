@@ -13,11 +13,23 @@ export interface ErrorResponse {
   error: string;
 }
 
+export type StartBotBodyMode =
+  (typeof StartBotBodyMode)[keyof typeof StartBotBodyMode];
+
+export const StartBotBodyMode = {
+  direct: "direct",
+  google: "google",
+  bing: "bing",
+  mixed: "mixed",
+} as const;
+
 export interface StartBotBody {
   targetUrl: string;
   totalVisits: number;
   delayMin: number;
   delayMax: number;
+  mode: StartBotBodyMode;
+  keywords?: string[];
 }
 
 export type BotSessionStatus =
@@ -38,6 +50,7 @@ export interface BotSession {
   completedVisits: number;
   successfulVisits: number;
   failedVisits: number;
+  mode: string;
   /** @nullable */
   startedAt: string | null;
   /** @nullable */
@@ -64,6 +77,10 @@ export interface VisitLog {
   timestamp: string;
   /** @nullable */
   errorMessage: string | null;
+  mode: string;
+  /** @nullable */
+  keyword: string | null;
+  source: string;
 }
 
 export interface BotStats {
@@ -74,4 +91,22 @@ export interface BotStats {
   /** @nullable */
   avgResponseTime: number | null;
   successRate: number;
+}
+
+export interface PingBody {
+  url: string;
+}
+
+export interface PingResult {
+  service: string;
+  success: boolean;
+  /** @nullable */
+  statusCode: number | null;
+  message: string;
+}
+
+export interface PingResults {
+  results: PingResult[];
+  successCount: number;
+  totalCount: number;
 }

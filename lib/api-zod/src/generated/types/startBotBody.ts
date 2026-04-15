@@ -5,10 +5,13 @@
  * Traffic Bot API specification
  * OpenAPI spec version: 0.1.0
  */
+import type { StartBotBodyMode } from "./startBotBodyMode";
 
 export interface StartBotBody {
   targetUrl: string;
   totalVisits: number;
   delayMin: number;
   delayMax: number;
+  mode: StartBotBodyMode;
+  keywords?: string[];
 }

@@ -22,6 +22,8 @@ export const StartBotBody = zod.object({
   totalVisits: zod.number(),
   delayMin: zod.number(),
   delayMax: zod.number(),
+  mode: zod.enum(["direct", "google", "bing", "mixed"]),
+  keywords: zod.array(zod.string()).optional(),
 });
 
 export const StartBotResponse = zod.object({
@@ -32,6 +34,7 @@ export const StartBotResponse = zod.object({
   completedVisits: zod.number(),
   successfulVisits: zod.number(),
   failedVisits: zod.number(),
+  mode: zod.string(),
   startedAt: zod.string().nullable(),
   stoppedAt: zod.string().nullable(),
 });
@@ -47,6 +50,7 @@ export const StopBotResponse = zod.object({
   completedVisits: zod.number(),
   successfulVisits: zod.number(),
   failedVisits: zod.number(),
+  mode: zod.string(),
   startedAt: zod.string().nullable(),
   stoppedAt: zod.string().nullable(),
 });
@@ -64,6 +68,7 @@ export const GetBotStatusResponse = zod.object({
       completedVisits: zod.number(),
       successfulVisits: zod.number(),
       failedVisits: zod.number(),
+      mode: zod.string(),
       startedAt: zod.string().nullable(),
       stoppedAt: zod.string().nullable(),
     }),
@@ -87,6 +92,9 @@ export const GetBotHistoryResponseItem = zod.object({
   responseTime: zod.number().nullable(),
   timestamp: zod.string(),
   errorMessage: zod.string().nullable(),
+  mode: zod.string(),
+  keyword: zod.string().nullable(),
+  source: zod.string(),
 });
 export const GetBotHistoryResponse = zod.array(GetBotHistoryResponseItem);
 
@@ -100,4 +108,24 @@ export const GetBotStatsResponse = zod.object({
   failedVisits: zod.number(),
   avgResponseTime: zod.number().nullable(),
   successRate: zod.number(),
+});
+
+/**
+ * @summary Ping Google, Bing and backlink services to index the site
+ */
+export const PingSearchEnginesBody = zod.object({
+  url: zod.string(),
+});
+
+export const PingSearchEnginesResponse = zod.object({
+  results: zod.array(
+    zod.object({
+      service: zod.string(),
+      success: zod.boolean(),
+      statusCode: zod.number().nullable(),
+      message: zod.string(),
+    }),
+  ),
+  successCount: zod.number(),
+  totalCount: zod.number(),
 });

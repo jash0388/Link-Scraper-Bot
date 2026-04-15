@@ -22,6 +22,8 @@ import type {
   BotStatus,
   ErrorResponse,
   HealthStatus,
+  PingBody,
+  PingResults,
   StartBotBody,
   VisitLog,
 } from "./api.schemas";
@@ -497,3 +499,89 @@ export function useGetBotStats<
 
   return { ...query, queryKey: queryOptions.queryKey };
 }
+
+/**
+ * @summary Ping Google, Bing and backlink services to index the site
+ */
+export const getPingSearchEnginesUrl = () => {
+  return `/api/bot/ping`;
+};
+
+export const pingSearchEngines = async (
+  pingBody: PingBody,
+  options?: RequestInit,
+): Promise<PingResults> => {
+  return customFetch<PingResults>(getPingSearchEnginesUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(pingBody),
+  });
+};
+
+export const getPingSearchEnginesMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof pingSearchEngines>>,
+    TError,
+    { data: BodyType<PingBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof pingSearchEngines>>,
+  TError,
+  { data: BodyType<PingBody> },
+  TContext
+> => {
+  const mutationKey = ["pingSearchEngines"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof pingSearchEngines>>,
+    { data: BodyType<PingBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return pingSearchEngines(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PingSearchEnginesMutationResult = NonNullable<
+  Awaited<ReturnType<typeof pingSearchEngines>>
+>;
+export type PingSearchEnginesMutationBody = BodyType<PingBody>;
+export type PingSearchEnginesMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Ping Google, Bing and backlink services to index the site
+ */
+export const usePingSearchEngines = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof pingSearchEngines>>,
+    TError,
+    { data: BodyType<PingBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof pingSearchEngines>>,
+  TError,
+  { data: BodyType<PingBody> },
+  TContext
+> => {
+  return useMutation(getPingSearchEnginesMutationOptions(options));
+};
