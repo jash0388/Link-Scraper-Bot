@@ -29,8 +29,8 @@ function BotDashboard() {
   const qc = useQueryClient();
   const [url, setUrl] = useState("https://sphn.online");
   const [visits, setVisits] = useState(200);
-  const [delayMin, setDelayMin] = useState(3000);
-  const [delayMax, setDelayMax] = useState(9000);
+  const [delayMin, setDelayMin] = useState(10000);
+  const [delayMax, setDelayMax] = useState(30000);
   const [mode, setMode] = useState<"google" | "bing" | "social" | "mixed">("mixed");
   const [keywords, setKeywords] = useState("sphn online\nsphn test\nsphn.online");
   const [pingLog, setPingLog] = useState<{ service: string; success: boolean; message: string }[]>([]);
@@ -91,6 +91,7 @@ function BotDashboard() {
   };
 
   const sourceColor = (src: string) => {
+    if (src.includes("→ internal")) return "bg-gray-100 text-gray-600";
     if (src.toLowerCase().includes("google")) return "bg-blue-50 text-blue-700";
     if (src.toLowerCase().includes("bing")) return "bg-green-50 text-green-700";
     if (src.toLowerCase().includes("duck")) return "bg-orange-50 text-orange-700";
@@ -128,9 +129,9 @@ function BotDashboard() {
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-5 py-3 flex items-start gap-3">
           <span className="text-emerald-600 text-lg mt-0.5">🛡️</span>
           <div>
-            <p className="text-sm font-semibold text-emerald-800">100% Safe — Google servers never contacted</p>
+            <p className="text-sm font-semibold text-emerald-800">Human session simulation — 100% safe, zero IP ban risk</p>
             <p className="text-xs text-emerald-700 mt-0.5">
-              The bot sets the <code className="bg-emerald-100 px-1 rounded">Referer</code> header to a Google search URL locally. Your site's analytics logs it as Google organic traffic. We never touch Google's servers, so there is <strong>zero IP ban risk</strong> and <strong>zero de-indexing risk</strong>.
+              Each "visitor" lands from a search result, <strong>reads the page</strong> (bell-curve reading time), then <strong>clicks through 1–3 internal pages</strong> like a real user. Referrers are set locally — Google's servers are never contacted. Delays use a natural gaussian distribution, not a uniform random.
             </p>
           </div>
         </div>
@@ -208,7 +209,7 @@ function BotDashboard() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Total Visits</label>
+                  <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Total Page Views</label>
                   <input
                     type="number"
                     value={visits}
@@ -217,20 +218,22 @@ function BotDashboard() {
                     min={1}
                     className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
                   />
+                  <p className="text-[10px] text-muted-foreground">Each session visits 1–4 pages</p>
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Delay Range</label>
+                  <label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Session Interval</label>
                   <div className="flex gap-1 items-center">
                     <select value={delayMin} onChange={(e) => setDelayMin(Number(e.target.value))} disabled={isRunning}
                       className="flex-1 px-2 py-2 rounded-lg border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50">
-                      {[1000,2000,3000,5000,8000].map(v => <option key={v} value={v}>{v/1000}s</option>)}
+                      {[5000,10000,15000,20000,30000].map(v => <option key={v} value={v}>{v/1000}s</option>)}
                     </select>
                     <span className="text-muted-foreground text-xs">–</span>
                     <select value={delayMax} onChange={(e) => setDelayMax(Number(e.target.value))} disabled={isRunning}
                       className="flex-1 px-2 py-2 rounded-lg border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50">
-                      {[3000,5000,8000,12000,20000,30000].map(v => <option key={v} value={v}>{v/1000}s</option>)}
+                      {[15000,30000,45000,60000,90000,120000].map(v => <option key={v} value={v}>{v/1000}s</option>)}
                     </select>
                   </div>
+                  <p className="text-[10px] text-muted-foreground">Time between sessions (plus reading time)</p>
                 </div>
               </div>
 
